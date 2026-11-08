@@ -1,9 +1,10 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useOFinance } from '../../app/providers/OFinanceContext';
 import { formatCurrency, formatPercent } from '../../utils/finance';
 import { ResearchReportItem } from '../../types';
-import { Globe, FileText, Calendar, Link2, Eye, X, ShieldCheck } from 'lucide-react';
+import { Globe, FileText, Calendar, Link2, Eye, X, ShieldCheck, Terminal, Settings, Play, RefreshCw, Cpu, Layers } from 'lucide-react';
 import { useI18n } from '../../i18n';
+import { HorizonService, HorizonStatus, HorizonBriefing } from '../../services';
 
 const INDICES_SNAPSHOT = [
   { name: 'S&P 500 (SPX)', value: '5,892.45', changePct: +0.68, region: 'US' },
@@ -27,9 +28,100 @@ export const MarketIntelligencePage: React.FC = () => {
   const [selectedReport, setSelectedReport] = useState<ResearchReportItem | null>(null);
   const [categoryFilter, setCategoryFilter] = useState<string>('ALL');
 
+  // Horizon Workstation States
+  const [horizonStatus, setHorizonStatus] = useState<HorizonStatus | null>(null);
+  const [briefings, setBriefings] = useState<HorizonBriefing[]>([]);
+  const [activeBriefing, setActiveBriefing] = useState<HorizonBriefing | null>(null);
+  const [briefingCategoryFilter, setBriefingCategoryFilter] = useState<'ALL' | 'tech' | 'finance'>('ALL');
+  const [isConfigOpen, setIsConfigOpen] = useState(false);
+  const [isRunning, setIsRunning] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
+
+  // Horizon Config Form State
+  const [inheritLlm, setInheritLlm] = useState(true);
+  const [baseUrl, setBaseUrl] = useState('https://api.siliconflow.cn/v1');
+  const [model, setModel] = useState('deepseek-ai/DeepSeek-V3');
+  const [apiKey, setApiKey] = useState('');
+  const [httpProxy, setHttpProxy] = useState('http://127.0.0.1:7897');
+  const [sources, setSources] = useState({
+    hackernews: true,
+    reddit_localllama: true,
+    reddit_algotrading: true,
+    github_trending: true,
+    finance_rss: true,
+    openbb_equities: true,
+  });
+
+  const loadHorizonData = async () => {
+    try {
+      const statusRes = await HorizonService.getStatus();
+      setHorizonStatus(statusRes);
+      if (statusRes.config) {
+        setBaseUrl(statusRes.config.base_url || 'https://api.siliconflow.cn/v1');
+        setModel(statusRes.config.model || 'deepseek-ai/DeepSeek-V3');
+        setHttpProxy(statusRes.config.http_proxy || 'http://127.0.0.1:7897');
+      }
+
+      const briefingsRes = await HorizonService.getBriefings();
+      setBriefings(briefingsRes);
+      if (briefingsRes.length > 0) {
+        setActiveBriefing(briefingsRes[0]);
+      }
+    } catch (err) {
+      console.error('Failed to load Horizon data', err);
+    }
+  };
+
+  useEffect(() => {
+    loadHorizonData();
+  }, []);
+
+  const handleRunPipeline = async () => {
+    setIsRunning(true);
+    try {
+      const res = await HorizonService.runPipeline({ mode: 'live' });
+      setHorizonStatus(res.status);
+      if (res.latest_briefing) {
+        setActiveBriefing(res.latest_briefing);
+      }
+      const briefingsRes = await HorizonService.getBriefings();
+      setBriefings(briefingsRes);
+      showToast(locale === 'zh' ? 'Horizon 双语简报生成成功！' : 'Horizon Briefing generated successfully!', 'success');
+    } catch (err) {
+      showToast(locale === 'zh' ? '运行简报生成失败' : 'Failed to run briefing pipeline', 'warning');
+    } finally {
+      setIsRunning(false);
+    }
+  };
+
+  const handleSaveConfig = async () => {
+    setIsSaving(true);
+    try {
+      const res = await HorizonService.saveConfig({
+        inherit_ofinance_llm: inheritLlm,
+        api_key: apiKey,
+        base_url: baseUrl,
+        model: model,
+        http_proxy: httpProxy,
+        sources: sources,
+      });
+      setHorizonStatus(res);
+      setIsConfigOpen(false);
+      showToast(locale === 'zh' ? 'Horizon 配置保存成功！' : 'Horizon config saved successfully!', 'success');
+    } catch (err) {
+      showToast(locale === 'zh' ? '保存配置失败' : 'Failed to save config', 'warning');
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
   const filteredReports = researchReports.filter(
     (r) => categoryFilter === 'ALL' || r.category === categoryFilter
   );
+
+  const filteredBriefingItems = activeBriefing?.items.filter(
+    (item) => briefingCategoryFilter === 'ALL' || item.category === briefingCategoryFilter
+  ) || [];
 
   return (
     <div className="space-y-6">
@@ -46,6 +138,303 @@ export const MarketIntelligencePage: React.FC = () => {
         <span className="text-xs font-mono text-amber-600 dark:text-amber-400">
           {t.market.bannerSimulated}
         </span>
+      </div>
+
+      {/* ------------------------------------------------------------- */}
+      {/* HORIZON DAILY TECH & FINANCE BRIEFING WORKSTATION */}
+      {/* ------------------------------------------------------------- */}
+      <div className="p-4 rounded-lg bg-slate-900 text-white border border-slate-800 space-y-4 shadow-xl">
+        {/* Top Bar */}
+        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800 pb-3">
+          <div className="flex items-center gap-3">
+            <div className="p-2 rounded bg-blue-600/20 text-blue-400 border border-blue-500/30">
+              <Cpu className="w-5 h-5" />
+            </div>
+            <div>
+              <div className="flex items-center gap-2">
+                <h2 className="text-base font-bold tracking-tight text-white">
+                  Horizon Workstation
+                </h2>
+                <span className="px-2 py-0.5 rounded text-[10px] font-mono bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">
+                  {horizonStatus?.installed ? 'Embedded Ready' : 'Standby'}
+                </span>
+              </div>
+              <p className="text-xs text-slate-400 font-mono mt-0.5">
+                Model: <span className="text-blue-400">{horizonStatus?.config?.model || 'deepseek-ai/DeepSeek-V3'}</span> | Proxy: <span className="text-amber-400">{horizonStatus?.config?.http_proxy || '127.0.0.1:7897'}</span> | Active Sources: <span className="text-emerald-400">6</span>
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setIsConfigOpen(!isConfigOpen)}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-mono border border-slate-700 transition-colors"
+            >
+              <Settings className="w-3.5 h-3.5 text-slate-400" />
+              <span>Configurator</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleSaveConfig}
+              disabled={isSaving}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-mono border border-slate-700 transition-colors"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 text-blue-400 ${isSaving ? 'animate-spin' : ''}`} />
+              <span>Sync O-Finance Key</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleRunPipeline}
+              disabled={isRunning}
+              className="flex items-center gap-1.5 px-4 py-1.5 rounded bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold font-mono transition-colors shadow-lg shadow-blue-600/30"
+            >
+              <Play className={`w-3.5 h-3.5 ${isRunning ? 'animate-spin' : ''}`} />
+              <span>{isRunning ? 'Running Horizon...' : 'Run Daily Briefing (立即生成今日简报)'}</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Configurator Drawer / Panel */}
+        {isConfigOpen && (
+          <div className="p-4 rounded bg-slate-950 border border-slate-800 space-y-4 font-mono text-xs">
+            <div className="flex items-center justify-between border-b border-slate-800 pb-2">
+              <span className="font-bold text-slate-200 flex items-center gap-2">
+                <Settings className="w-4 h-4 text-blue-400" /> Zero-CLI Configuration Drawer
+              </span>
+              <button
+                type="button"
+                onClick={() => setIsConfigOpen(false)}
+                className="text-slate-400 hover:text-white"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div className="space-y-3">
+                <label className="flex items-center gap-2 cursor-pointer text-slate-300">
+                  <input
+                    type="checkbox"
+                    checked={inheritLlm}
+                    onChange={(e) => setInheritLlm(e.target.checked)}
+                    className="rounded bg-slate-900 border-slate-700 text-blue-600"
+                  />
+                  <span>Inherit O-Finance Unified LLM Key (直接复用 O-Finance 密钥)</span>
+                </label>
+
+                <div>
+                  <label className="text-slate-400 block mb-1">Base URL</label>
+                  <input
+                    type="text"
+                    value={baseUrl}
+                    onChange={(e) => setBaseUrl(e.target.value)}
+                    disabled={inheritLlm}
+                    className="w-full px-3 py-1.5 rounded bg-slate-900 border border-slate-800 text-slate-200 focus:outline-none focus:border-blue-500 disabled:opacity-50"
+                  />
+                </div>
+
+                <div>
+                  <label className="text-slate-400 block mb-1">Model Name</label>
+                  <input
+                    type="text"
+                    value={model}
+                    onChange={(e) => setModel(e.target.value)}
+                    disabled={inheritLlm}
+                    className="w-full px-3 py-1.5 rounded bg-slate-900 border border-slate-800 text-slate-200 focus:outline-none focus:border-blue-500 disabled:opacity-50"
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-3">
+                <div>
+                  <label className="text-slate-400 block mb-1">API Key (Write-Only)</label>
+                  <input
+                    type="password"
+                    placeholder={inheritLlm ? 'Inherited from O-Finance' : 'sk-...'}
+                    value={apiKey}
+                    onChange={(e) => setApiKey(e.target.value)}
+                    disabled={inheritLlm}
+                    className="w-full px-3 py-1.5 rounded bg-slate-900 border border-slate-800 text-slate-200 focus:outline-none focus:border-blue-500 disabled:opacity-50"
+                  />
+                </div>
+
+                <div>
+                  <label className="text-slate-400 block mb-1">HTTP Proxy</label>
+                  <input
+                    type="text"
+                    value={httpProxy}
+                    onChange={(e) => setHttpProxy(e.target.value)}
+                    className="w-full px-3 py-1.5 rounded bg-slate-900 border border-slate-800 text-slate-200 focus:outline-none focus:border-blue-500"
+                  />
+                </div>
+              </div>
+            </div>
+
+            <div>
+              <label className="text-slate-400 block mb-2">Preset Intelligence Sources & Toggles</label>
+              <div className="flex flex-wrap gap-2">
+                {[
+                  { id: 'hackernews', label: 'HackerNews (150+ pts)' },
+                  { id: 'reddit_localllama', label: 'Reddit r/LocalLLaMA' },
+                  { id: 'reddit_algotrading', label: 'Reddit r/algotrading' },
+                  { id: 'github_trending', label: 'GitHub Trending (Go/C++/Python)' },
+                  { id: 'finance_rss', label: 'Bloomberg & CNBC Finance RSS' },
+                  { id: 'openbb_equities', label: 'OpenBB Equities (NVDA, VOO, TSM)' },
+                ].map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() =>
+                      setSources((prev) => ({
+                        ...prev,
+                        [item.id]: !prev[item.id as keyof typeof prev],
+                      }))
+                    }
+                    className={`px-2.5 py-1 rounded text-[11px] font-mono border transition-colors ${
+                      sources[item.id as keyof typeof sources]
+                        ? 'bg-blue-600/20 text-blue-300 border-blue-500/50'
+                        : 'bg-slate-900 text-slate-500 border-slate-800'
+                    }`}
+                  >
+                    {sources[item.id as keyof typeof sources] ? '✓ ' : '✗ '}
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex justify-end pt-2 border-t border-slate-800">
+              <button
+                type="button"
+                onClick={handleSaveConfig}
+                disabled={isSaving}
+                className="px-4 py-1.5 rounded bg-blue-600 hover:bg-blue-500 text-white font-semibold transition-colors"
+              >
+                {isSaving ? 'Saving...' : 'Save Configuration & Update .env / config.json'}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Embedded Console & Briefing Reader Layout */}
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+          {/* Embedded Terminal (Console Logs) - 5 cols */}
+          <div className="lg:col-span-5 flex flex-col h-[380px] bg-slate-950 rounded border border-slate-800 font-mono text-xs overflow-hidden">
+            <div className="flex items-center justify-between px-3 py-2 bg-slate-900 border-b border-slate-800 text-slate-400 text-[11px]">
+              <span className="flex items-center gap-1.5">
+                <Terminal className="w-3.5 h-3.5 text-emerald-400" />
+                Embedded Horizon Pipeline Console
+              </span>
+              <span className="text-[10px] text-slate-500">200-Line Circular Buffer</span>
+            </div>
+            <div className="flex-1 p-3 overflow-y-auto space-y-1 text-slate-300 font-mono text-[11px] leading-relaxed">
+              {horizonStatus?.console_logs?.map((log, i) => (
+                <div key={i} className="whitespace-pre-wrap break-all">
+                  {log.includes('ERROR') ? (
+                    <span className="text-rose-400">{log}</span>
+                  ) : log.includes('>>>') ? (
+                    <span className="text-blue-400 font-bold">{log}</span>
+                  ) : (
+                    <span className="text-slate-400">{log}</span>
+                  )}
+                </div>
+              ))}
+              {(!horizonStatus?.console_logs || horizonStatus.console_logs.length === 0) && (
+                <div className="text-slate-600 italic">No logs accumulated yet. Click 'Run Daily Briefing' to execute.</div>
+              )}
+            </div>
+          </div>
+
+          {/* Bilingual Briefing Reader - 7 cols */}
+          <div className="lg:col-span-7 flex flex-col h-[380px] bg-slate-950 rounded border border-slate-800 overflow-hidden">
+            <div className="flex items-center justify-between px-3 py-2 bg-slate-900 border-b border-slate-800 text-slate-300 text-xs font-mono">
+              <span className="flex items-center gap-1.5 font-bold">
+                <Layers className="w-3.5 h-3.5 text-blue-400" />
+                {activeBriefing?.title || 'Daily Bilingual Intelligence Reader'}
+              </span>
+              <div className="flex items-center gap-1">
+                {(['ALL', 'tech', 'finance'] as const).map((cat) => (
+                  <button
+                    key={cat}
+                    type="button"
+                    onClick={() => setBriefingCategoryFilter(cat)}
+                    className={`px-2 py-0.5 rounded text-[10px] font-mono transition-colors ${
+                      briefingCategoryFilter === cat
+                        ? 'bg-blue-600 text-white'
+                        : 'bg-slate-800 text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    {cat === 'ALL' ? 'All' : cat === 'tech' ? 'Tech & AI' : 'Finance & Macro'}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex-1 p-4 overflow-y-auto space-y-4 text-slate-200 text-xs leading-relaxed">
+              {activeBriefing ? (
+                <>
+                  <div className="p-3 rounded bg-slate-900/60 border border-slate-800 space-y-2 font-sans">
+                    <div className="text-xs font-bold text-blue-400">
+                      {locale === 'zh' ? '中文简报摘要' : 'Bilingual Executive Summary'}
+                    </div>
+                    <div className="whitespace-pre-wrap text-slate-300 text-xs">
+                      {locale === 'zh' ? activeBriefing.content_zh : activeBriefing.content_en}
+                    </div>
+                  </div>
+
+                  <div className="space-y-3 font-mono">
+                    <div className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">
+                      High-Score Intelligence Items ({filteredBriefingItems.length})
+                    </div>
+                    {filteredBriefingItems.map((item, idx) => (
+                      <div key={idx} className="p-3 rounded bg-slate-900/40 border border-slate-800/80 space-y-2">
+                        <div className="flex items-start justify-between gap-2">
+                          <a
+                            href={item.url}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="font-bold text-slate-100 hover:text-blue-400 text-xs line-clamp-1 transition-colors"
+                          >
+                            {item.title}
+                          </a>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <span className="px-1.5 py-0.5 rounded text-[10px] bg-amber-500/20 text-amber-300 border border-amber-500/30">
+                              {item.score} pts
+                            </span>
+                            <span className={`px-1.5 py-0.5 rounded text-[10px] ${
+                              item.category === 'tech'
+                                ? 'bg-blue-500/20 text-blue-300 border border-blue-500/30'
+                                : 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
+                            }`}>
+                              {item.category.toUpperCase()}
+                            </span>
+                          </div>
+                        </div>
+
+                        <p className="text-slate-400 text-[11px]">
+                          <strong className="text-slate-300">Why it matters:</strong> {item.why_it_matters}
+                        </p>
+
+                        <ul className="list-disc list-inside text-slate-400 text-[11px] space-y-0.5 pl-1">
+                          {item.takeaways.map((t, tidx) => (
+                            <li key={tidx}>{t}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    ))}
+                  </div>
+                </>
+              ) : (
+                <div className="text-center text-slate-500 py-12 font-mono">
+                  No briefing selected. Run pipeline to fetch daily intelligence.
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
       </div>
 
       {/* 1. Market Overview Strip */}

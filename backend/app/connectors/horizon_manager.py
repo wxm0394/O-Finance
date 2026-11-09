@@ -17,6 +17,7 @@ HORIZON_ENV_PATH = Path(HORIZON_PROJECT_DIR) / ".env"
 HORIZON_CONFIG_PATH = Path(HORIZON_PROJECT_DIR) / "data" / "config.json"
 HORIZON_OUTPUT_DIR = Path(HORIZON_PROJECT_DIR) / "output"
 
+
 class HorizonManager:
     _instance = None
     _console_logs: Deque[str] = collections.deque(maxlen=200)
@@ -29,6 +30,67 @@ class HorizonManager:
             # Ensure output directory exists
             HORIZON_OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
         return cls._instance
+
+
+    async def sync_from_global_settings(self):
+        """
+        Sync Horizon .env and config.json from the global O-Finance LLM settings.
+        Called whenever the global assistant configuration is updated.
+        """
+        # Build .env lines from global settings
+        env_lines = []
+        if settings.active_api_key:
+            env_lines.append('OPENAI_API_KEY="' + settings.active_api_key + '"\n')
+        env_lines.append('OPENAI_BASE_URL="' + settings.active_base_url + '"\n')
+        env_lines.append('HTTP_PROXY="' + os.getenv("HTTP_PROXY", "http://127.0.0.1:7897") + '"\n')
+        env_lines.append('HTTPS_PROXY="' + os.getenv("HTTPS_PROXY", "http://127.0.0.1:7897") + '"\n')
+        # Filter out empty lines
+        env_lines = [line for line in env_lines if line.strip()]
+        
+        with open(HORIZON_ENV_PATH, "w") as f:
+            f.writelines(env_lines)
+        os.chmod(HORIZON_ENV_PATH, 0o600)
+
+        # Update config.json with current global settings
+        config = self.load_config_data()
+        if "ai" not in config:
+            config["ai"] = {}
+        config["ai"]["provider"] = "openai"
+        config["ai"]["model"] = settings.active_model or settings.ollama_model or "deepseek-ai/DeepSeek-V3"
+        config["ai"]["languages"] = config.get("ai", {}).get("languages", ["zh", "en"])
+        
+        if "sources" not in config:
+            config["sources"] = {}
+        # Preserve existing sources while updating model/language
+        sources_selection = config.get("ai", {}).get("sources", {})
+        for src_type, enabled in sources_selection.items():
+            if src_type == "hackernews":
+                if "hackernews" not in config["sources"]:
+                    config["sources"]["hackernews"] = {"enabled": True, "min_score": 150}
+                config["sources"]["hackernews"]["enabled"] = enabled.get("enabled", True) if isinstance(enabled, dict) else enabled
+            elif src_type == "reddit":
+                if "reddit" not in config["sources"]:
+                    config["sources"]["reddit"] = {"enabled": True, "subreddits": []}
+                config["sources"]["reddit"]["enabled"] = enabled.get("enabled", True) if isinstance(enabled, dict) else enabled
+
+        with open(HORIZON_CONFIG_PATH, "w") as f:
+            json.dump(config, f, indent=2, ensure_ascii=False)
+
+        try:
+            from app.core.database import get_db_session
+            async for session in get_db_session():
+                await AuditService.append_entry(
+                    session=session,
+                    category="Connector Config",
+                    actor="SystemOperator",
+                    action="SYNC_HORIZON_FROM_GLOBAL_SETTINGS",
+                    target="HorizonConnector",
+                    severity="INFO",
+                    details={"model": config["ai"]["model"], "base_url": config["ai"]["provider"]}
+                )
+                break
+        except Exception as e:
+            logger.warning(f"Could not record audit log for Horizon config sync: {e}")
 
     @property
     def console_logs(self) -> List[str]:
@@ -48,8 +110,8 @@ class HorizonManager:
             "last_run_at": self._last_run_at,
             "config": {
                 "provider": config.get("ai", {}).get("provider", "openai"),
-                "model": config.get("ai", {}).get("model", "deepseek-ai/DeepSeek-V3"),
-                "base_url": env_data.get("OPENAI_BASE_URL", "https://api.siliconflow.cn/v1"),
+                "model": config.get("ai", {}).get("model", settings.active_model or settings.ollama_model or "deepseek-ai/DeepSeek-V3"),
+                "base_url": env_data.get("OPENAI_BASE_URL", settings.active_base_url or "https://api.openai.com/v1"),
                 "api_key_masked": masked_key,
                 "http_proxy": env_data.get("HTTP_PROXY", "http://127.0.0.1:7897"),
                 "languages": config.get("ai", {}).get("languages", ["zh", "en"]),
@@ -86,21 +148,24 @@ class HorizonManager:
         if inherit:
             api_key = settings.active_api_key
             base_url = settings.active_base_url
-            model = settings.active_model
+            model = settings.active_model or settings.ollama_model or "deepseek-ai/DeepSeek-V3"
         else:
             api_key = data.get("api_key")
-            base_url = data.get("base_url", "https://api.siliconflow.cn/v1")
-            model = data.get("model", "deepseek-ai/DeepSeek-V3")
+            base_url = data.get("base_url", settings.active_base_url or "https://api.siliconflow.cn/v1")
+            model = data.get("model", settings.active_model or settings.ollama_model or "deepseek-ai/DeepSeek-V3")
 
         http_proxy = data.get("http_proxy", "http://127.0.0.1:7897")
         
         # 1. Update .env
-        env_lines = [
-            f'OPENAI_API_KEY="{api_key}"\n',
-            f'OPENAI_BASE_URL="{base_url}"\n',
-            f'HTTP_PROXY="{http_proxy}"\n',
-            f'HTTPS_PROXY="{http_proxy}"\n'
-        ]
+        env_lines = []
+        if api_key:
+            env_lines.append('OPENAI_API_KEY="' + api_key + '"\n')
+        env_lines.append('OPENAI_BASE_URL="' + base_url + '"\n')
+        env_lines.append('HTTP_PROXY="' + http_proxy + '"\n')
+        env_lines.append('HTTPS_PROXY="' + http_proxy + '"\n')
+        # Filter out empty lines
+        env_lines = [line for line in env_lines if line.strip()]
+        
         with open(HORIZON_ENV_PATH, "w") as f:
             f.writelines(env_lines)
         os.chmod(HORIZON_ENV_PATH, 0o600)
@@ -224,7 +289,7 @@ class HorizonManager:
         
         with open(HORIZON_OUTPUT_DIR / filename, "w") as f:
             json.dump(mock_briefing, f, indent=2, ensure_ascii=False)
-            
+        
         self._add_log(f">>> Briefing generated: {filename}")
         self._add_log(">>> Pipeline completed successfully.")
 

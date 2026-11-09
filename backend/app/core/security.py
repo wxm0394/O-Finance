@@ -101,11 +101,21 @@ class SecurityGuard:
             "check_concentration_exposure",
             "read_holdings",
         },
+        "portfolio_analysis": {
+            "query_holdings",
+            "query_portfolio_breakdown",
+            "calculate_unrealized_pnl",
+            "compute_dividend_projections",
+            "check_concentration_exposure",
+            "read_holdings",
+            "fetch_horizon_briefing",
+        },
         "research": {
             "query_watchlist",
             "fetch_macro_indicators",
             "fetch_economic_calendar",
             "fetch_daily_stock_analysis",
+            "fetch_horizon_briefing",
         },
         "quantitative_research": {
             "run_strategy_backtest",
@@ -169,6 +179,7 @@ class SecurityGuard:
         "read_holdings",
         "verify_double_entry_balance",
         "calculate_risk_metrics",
+        "fetch_horizon_briefing",
     }
 
     @classmethod

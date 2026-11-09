@@ -2,17 +2,24 @@
 O-Finance Assistant Business Service (Phase 2.2)
 Manages assistant configuration, status telemetry, and run requests.
 - Confidence Gate: < 0.85 (or specified threshold) creates PENDING approval task
-- Audit Logging: Logs "Assistant Execution" via AuditService.append_entry
+- Audit Logging: Logs "Assistant Configuration" via AuditService.append_entry
 - Runtime Integration: Uses OFinanceAssistantRuntime for task execution and tool steps
 - Token Budget Tracking: Daily token/USD spend cap of $25.00 USD
+- Horizon Integration: Syncs with global settings and Horizon Manager
 """
 
+import json
+import os
+import sys
 import uuid
+import asyncio
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Optional
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
+from app.connectors.horizon_manager import horizon_manager
 from app.schemas.assistant import (
     AssistantStatusDto,
     UnifiedModelConfigDto,
@@ -151,6 +158,7 @@ class AssistantService:
         """
         Updates third-party model configuration at runtime.
         If api_key is provided, updates llm_api_key.
+        Automatically syncs with Horizon Manager and persists to local vault.
         Appends an audit log record when database session is provided.
         """
         from app.schemas.assistant import UpdateAssistantConfigRequest
@@ -163,6 +171,13 @@ class AssistantService:
             settings.llm_model = req.model_name
         if req.api_key and req.api_key.strip():
             settings.llm_api_key = req.api_key.strip()
+
+        # Persist to local vault for desktop restart survival (non-pytest only)
+        if "pytest" not in sys.modules:
+            settings.persist_llm_config()
+
+        # Auto-sync with Horizon Manager when global settings change
+        await horizon_manager.sync_from_global_settings()
 
         if session:
             await AuditService.append_entry(
@@ -177,6 +192,7 @@ class AssistantService:
                     "base_url": settings.llm_base_url,
                     "model_name": settings.active_model,
                     "key_updated": bool(req.api_key and req.api_key.strip()),
+                    "horizon_synced": True,
                 },
             )
 

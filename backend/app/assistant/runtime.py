@@ -13,6 +13,7 @@ from app.core.config import settings
 from app.core.security import OperationPermission, SecurityGuard
 from app.schemas.assistant import AssistantTaskMode, ToolStepDto, VALID_TASK_MODES
 from app.ledger.beancount_bridge import BeancountBridgeScaffold as BeancountBridge
+from app.connectors.horizon_manager import horizon_manager
 
 
 @dataclass
@@ -189,6 +190,14 @@ class OFinanceAssistantRuntime:
                 "max_drawdown": 0.081,
                 "beta": 0.94,
             }
+        elif tool_name == "fetch_horizon_briefing":
+            briefings = horizon_manager.get_briefings()
+            latest = briefings[0] if briefings else {}
+            output = {
+                "source": "horizon_intelligence_connector",
+                "total_briefings": len(briefings),
+                "latest_briefing": latest,
+            }
         else:
             output = {"status": "success", "payload": payload or {}}
 
@@ -273,7 +282,19 @@ class OFinanceAssistantRuntime:
                 ledger_parsed = BeancountBridge.parse_ledger_entries_and_balances(settings.beancount_file_path)
                 ledger_summary = f"Balances summary: {ledger_parsed.get('balances', {})}"
 
-                sys_prompt = f"{profile.system_prompt}\n\n[Live Ledger Context]: {ledger_summary}"
+                horizon_context = ""
+                if task_mode == "research":
+                    briefings = horizon_manager.get_briefings()
+                    if briefings:
+                        latest_b = briefings[0]
+                        horizon_context = (
+                            f"\n\n[Horizon Intelligence Briefing]:\n"
+                            f"Title: {latest_b.get('title', '')}\n"
+                            f"ZH Summary: {latest_b.get('content_zh', '')[:300]}\n"
+                            f"EN Summary: {latest_b.get('content_en', '')[:300]}"
+                        )
+
+                sys_prompt = f"{profile.system_prompt}\n\n[Live Ledger Context]: {ledger_summary}{horizon_context}"
                 headers = {
                     "Authorization": f"Bearer {active_key}",
                     "Content-Type": "application/json",

@@ -4,9 +4,18 @@ Built with pydantic-settings for strict environment variable parsing,
 type validation, and secrets isolation.
 """
 
+import json
+import os
+import sys
+from pathlib import Path
 from typing import List, Literal, Optional
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+# Local vault file for LLM config persistence (desktop restart survival)
+# Only used in non-pytest environments
+LOCAL_LLM_VAULT_PATH = Path(__file__).parent.parent.parent / ".ofinance_llm_vault.json"
 
 
 class Settings(BaseSettings):
@@ -174,6 +183,55 @@ class Settings(BaseSettings):
             return path
         return self.database_url or ""
 
+    def persist_llm_config(self) -> None:
+        """
+        Persist LLM configuration to local vault file for desktop restart survival.
+        Only writes in non-pytest environments.
+        """
+        if "pytest" in sys.modules:
+            return
+        
+        vault_data = {
+            "llm_provider": self.llm_provider,
+            "llm_base_url": self.llm_base_url,
+            "llm_model": self.llm_model,
+            "llm_api_key": self.llm_api_key,
+        }
+        
+        try:
+            with open(LOCAL_LLM_VAULT_PATH, "w") as f:
+                json.dump(vault_data, f)
+            os.chmod(LOCAL_LLM_VAULT_PATH, 0o600)
+        except Exception:
+            pass  # Silent fail for vault persistence
+
+    @classmethod
+    def load_llm_vault(cls) -> dict:
+        """
+        Load LLM configuration from local vault file.
+        Only reads in non-pytest environments.
+        """
+        if "pytest" in sys.modules:
+            return {}
+        
+        if not LOCAL_LLM_VAULT_PATH.exists():
+            return {}
+        
+        try:
+            with open(LOCAL_LLM_VAULT_PATH, "r") as f:
+                return json.load(f)
+        except Exception:
+            return {}
+
 
 # Global cached settings instance
 settings = Settings()
+
+# Load vault config on startup (non-pytest only)
+if "pytest" not in sys.modules:
+    vault_data = Settings.load_llm_vault()
+    if vault_data:
+        settings.llm_provider = vault_data.get("llm_provider", settings.llm_provider)
+        settings.llm_base_url = vault_data.get("llm_base_url", settings.llm_base_url)
+        settings.llm_model = vault_data.get("llm_model", settings.llm_model)
+        settings.llm_api_key = vault_data.get("llm_api_key", settings.llm_api_key)

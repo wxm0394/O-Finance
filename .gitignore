@@ -53,3 +53,6 @@ htmlcov/
 .tempmediaStorage/
 public/assets/aistudio/
 *.beancount.lock
+*.vault.json
+.ofinance_*_vault.json
+*.db

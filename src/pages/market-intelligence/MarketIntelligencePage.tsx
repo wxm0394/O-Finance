@@ -1,10 +1,11 @@
 import React, { useState, useEffect } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { useOFinance } from '../../app/providers/OFinanceContext';
 import { formatCurrency, formatPercent } from '../../utils/finance';
 import { ResearchReportItem } from '../../types';
-import { Globe, FileText, Calendar, Link2, Eye, X, ShieldCheck, Terminal, Settings, Play, RefreshCw, Cpu, Layers } from 'lucide-react';
+import { Globe, FileText, Calendar, Link2, Eye, X, ShieldCheck, Terminal, Settings, Play, Cpu, Layers, Sparkles, AlertCircle } from 'lucide-react';
 import { useI18n } from '../../i18n';
-import { HorizonService, HorizonStatus, HorizonBriefing } from '../../services';
+import { HorizonService, HorizonStatus, HorizonBriefing, AssistantService } from '../../services';
 
 const INDICES_SNAPSHOT = [
   { name: 'S&P 500 (SPX)', value: '5,892.45', changePct: +0.68, region: 'US' },
@@ -17,12 +18,15 @@ const INDICES_SNAPSHOT = [
 
 export const MarketIntelligencePage: React.FC = () => {
   const { t, locale, l } = useI18n();
+  const navigate = useNavigate();
   const {
     watchlist,
     researchReports,
     economicCalendar,
     settings,
     showToast,
+    holdings,
+    accounts,
   } = useOFinance();
 
   const [selectedReport, setSelectedReport] = useState<ResearchReportItem | null>(null);
@@ -35,13 +39,10 @@ export const MarketIntelligencePage: React.FC = () => {
   const [briefingCategoryFilter, setBriefingCategoryFilter] = useState<'ALL' | 'tech' | 'finance'>('ALL');
   const [isConfigOpen, setIsConfigOpen] = useState(false);
   const [isRunning, setIsRunning] = useState(false);
-  const [isSaving, setIsSaving] = useState(false);
+  const [isAnalyzing, setIsAnalyzing] = useState(false);
+  const [analysisResult, setAnalysisResult] = useState<string | null>(null);
 
-  // Horizon Config Form State
-  const [inheritLlm, setInheritLlm] = useState(true);
-  const [baseUrl, setBaseUrl] = useState('https://api.siliconflow.cn/v1');
-  const [model, setModel] = useState('deepseek-ai/DeepSeek-V3');
-  const [apiKey, setApiKey] = useState('');
+  // Filter Toggles (Pure Source & Proxy Filter Drawer)
   const [httpProxy, setHttpProxy] = useState('http://127.0.0.1:7897');
   const [sources, setSources] = useState({
     hackernews: true,
@@ -57,8 +58,6 @@ export const MarketIntelligencePage: React.FC = () => {
       const statusRes = await HorizonService.getStatus();
       setHorizonStatus(statusRes);
       if (statusRes.config) {
-        setBaseUrl(statusRes.config.base_url || 'https://api.siliconflow.cn/v1');
-        setModel(statusRes.config.model || 'deepseek-ai/DeepSeek-V3');
         setHttpProxy(statusRes.config.http_proxy || 'http://127.0.0.1:7897');
       }
 
@@ -94,24 +93,46 @@ export const MarketIntelligencePage: React.FC = () => {
     }
   };
 
-  const handleSaveConfig = async () => {
-    setIsSaving(true);
+  const handleAnalyzePortfolioImpact = async () => {
+    if (!activeBriefing) return;
+    setIsAnalyzing(true);
+    setAnalysisResult(null);
     try {
-      const res = await HorizonService.saveConfig({
-        inherit_ofinance_llm: inheritLlm,
-        api_key: apiKey,
-        base_url: baseUrl,
-        model: model,
-        http_proxy: httpProxy,
-        sources: sources,
-      });
-      setHorizonStatus(res);
-      setIsConfigOpen(false);
-      showToast(locale === 'zh' ? 'Horizon 配置保存成功！' : 'Horizon config saved successfully!', 'success');
+      const holdingsSummary = holdings
+        .map((h) => `${h.symbol} (${h.name}): ${h.shares} shares, cost $${h.costBasisUSD}, market val $${h.marketValueUSD}`)
+        .join('; ');
+
+      const prompt = `Analyze the portfolio impact of today's Horizon Intelligence Briefing: "${activeBriefing.title}".
+Current Beancount Holdings Context: [${holdingsSummary}].
+Please cross-reference high-scoring intelligence items against my current positions and assess potential risk/return exposure.`;
+
+      const demoContext = {
+        baseCurrency: 'USD' as const,
+        accounts,
+        holdings,
+        transactions: [],
+        journalEntries: [],
+        approvalTasks: [],
+        backtests: [],
+      };
+
+      const res = await AssistantService.runTask(
+        {
+          task_mode: 'Research',
+          user_input: prompt,
+          permitted_data_scope: 'Full Read-Only Access',
+          output_format: 'Markdown Briefing',
+          approval_policy: 'Read-Only Advisory',
+        },
+        demoContext
+      );
+
+      setAnalysisResult(res.assistant_reply || res.content);
+      showToast(locale === 'zh' ? '统一 AI Agent 持仓影响分析已完成！' : 'Unified Agent Portfolio Impact Analysis completed!', 'success');
     } catch (err) {
-      showToast(locale === 'zh' ? '保存配置失败' : 'Failed to save config', 'warning');
+      showToast(locale === 'zh' ? '分析失败' : 'Analysis failed', 'warning');
     } finally {
-      setIsSaving(false);
+      setIsAnalyzing(false);
     }
   };
 
@@ -144,7 +165,7 @@ export const MarketIntelligencePage: React.FC = () => {
       {/* HORIZON DAILY TECH & FINANCE BRIEFING WORKSTATION */}
       {/* ------------------------------------------------------------- */}
       <div className="p-4 rounded-lg bg-slate-900 text-white border border-slate-800 space-y-4 shadow-xl">
-        {/* Top Bar */}
+        {/* Top Bar - Refactored for Unified Agent Status & Navigation */}
         <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800 pb-3">
           <div className="flex items-center gap-3">
             <div className="p-2 rounded bg-blue-600/20 text-blue-400 border border-blue-500/30">
@@ -153,36 +174,45 @@ export const MarketIntelligencePage: React.FC = () => {
             <div>
               <div className="flex items-center gap-2">
                 <h2 className="text-base font-bold tracking-tight text-white">
-                  Horizon Workstation
+                  Horizon Intelligence Engine
                 </h2>
                 <span className="px-2 py-0.5 rounded text-[10px] font-mono bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">
-                  {horizonStatus?.installed ? 'Embedded Ready' : 'Standby'}
+                  {horizonStatus?.installed ? 'Unified Agent Engine Active' : 'Standby'}
                 </span>
               </div>
-              <p className="text-xs text-slate-400 font-mono mt-0.5">
-                Model: <span className="text-blue-400">{horizonStatus?.config?.model || 'deepseek-ai/DeepSeek-V3'}</span> | Proxy: <span className="text-amber-400">{horizonStatus?.config?.http_proxy || '127.0.0.1:7897'}</span> | Active Sources: <span className="text-emerald-400">6</span>
-              </p>
+              <div className="flex items-center gap-2 text-xs text-slate-400 font-mono mt-0.5">
+                <span>Model: <span className="text-blue-400">{horizonStatus?.config?.model || 'Inherited from O-Finance'}</span></span>
+                <span>|</span>
+                <span>API Key Status: {horizonStatus?.config?.api_key_configured ? (
+                  <span className="text-emerald-400">Configured (Unified Vault)</span>
+                ) : (
+                  <span className="text-amber-400">Unconfigured</span>
+                )}</span>
+                <span>|</span>
+                <span>Proxy: <span className="text-slate-300">{horizonStatus?.config?.http_proxy || '127.0.0.1:7897'}</span></span>
+              </div>
             </div>
           </div>
 
           <div className="flex items-center gap-2">
+            {!horizonStatus?.config?.api_key_configured && (
+              <button
+                type="button"
+                onClick={() => navigate('/agent-center')}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 text-xs font-mono border border-amber-500/40 transition-colors"
+              >
+                <AlertCircle className="w-3.5 h-3.5" />
+                <span>Configure Global API Key in AI Center</span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => setIsConfigOpen(!isConfigOpen)}
               className="flex items-center gap-1.5 px-3 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-mono border border-slate-700 transition-colors"
             >
               <Settings className="w-3.5 h-3.5 text-slate-400" />
-              <span>Configurator</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={handleSaveConfig}
-              disabled={isSaving}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-mono border border-slate-700 transition-colors"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 text-blue-400 ${isSaving ? 'animate-spin' : ''}`} />
-              <span>Sync O-Finance Key</span>
+              <span>Source & Proxy Filter</span>
             </button>
 
             <button
@@ -197,12 +227,12 @@ export const MarketIntelligencePage: React.FC = () => {
           </div>
         </div>
 
-        {/* Configurator Drawer / Panel */}
+        {/* Source & Proxy Filter Drawer */}
         {isConfigOpen && (
           <div className="p-4 rounded bg-slate-950 border border-slate-800 space-y-4 font-mono text-xs">
             <div className="flex items-center justify-between border-b border-slate-800 pb-2">
               <span className="font-bold text-slate-200 flex items-center gap-2">
-                <Settings className="w-4 h-4 text-blue-400" /> Zero-CLI Configuration Drawer
+                <Settings className="w-4 h-4 text-blue-400" /> Source & Network Proxy Filter
               </span>
               <button
                 type="button"
@@ -214,67 +244,22 @@ export const MarketIntelligencePage: React.FC = () => {
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div className="space-y-3">
-                <label className="flex items-center gap-2 cursor-pointer text-slate-300">
-                  <input
-                    type="checkbox"
-                    checked={inheritLlm}
-                    onChange={(e) => setInheritLlm(e.target.checked)}
-                    className="rounded bg-slate-900 border-slate-700 text-blue-600"
-                  />
-                  <span>Inherit O-Finance Unified LLM Key (直接复用 O-Finance 密钥)</span>
-                </label>
-
-                <div>
-                  <label className="text-slate-400 block mb-1">Base URL</label>
-                  <input
-                    type="text"
-                    value={baseUrl}
-                    onChange={(e) => setBaseUrl(e.target.value)}
-                    disabled={inheritLlm}
-                    className="w-full px-3 py-1.5 rounded bg-slate-900 border border-slate-800 text-slate-200 focus:outline-none focus:border-blue-500 disabled:opacity-50"
-                  />
-                </div>
-
-                <div>
-                  <label className="text-slate-400 block mb-1">Model Name</label>
-                  <input
-                    type="text"
-                    value={model}
-                    onChange={(e) => setModel(e.target.value)}
-                    disabled={inheritLlm}
-                    className="w-full px-3 py-1.5 rounded bg-slate-900 border border-slate-800 text-slate-200 focus:outline-none focus:border-blue-500 disabled:opacity-50"
-                  />
-                </div>
+              <div>
+                <label className="text-slate-400 block mb-1">HTTP / SOCKS Proxy</label>
+                <input
+                  type="text"
+                  value={httpProxy}
+                  onChange={(e) => setHttpProxy(e.target.value)}
+                  className="w-full px-3 py-1.5 rounded bg-slate-900 border border-slate-800 text-slate-200 focus:outline-none focus:border-blue-500"
+                />
               </div>
-
-              <div className="space-y-3">
-                <div>
-                  <label className="text-slate-400 block mb-1">API Key (Write-Only)</label>
-                  <input
-                    type="password"
-                    placeholder={inheritLlm ? 'Inherited from O-Finance' : 'sk-...'}
-                    value={apiKey}
-                    onChange={(e) => setApiKey(e.target.value)}
-                    disabled={inheritLlm}
-                    className="w-full px-3 py-1.5 rounded bg-slate-900 border border-slate-800 text-slate-200 focus:outline-none focus:border-blue-500 disabled:opacity-50"
-                  />
-                </div>
-
-                <div>
-                  <label className="text-slate-400 block mb-1">HTTP Proxy</label>
-                  <input
-                    type="text"
-                    value={httpProxy}
-                    onChange={(e) => setHttpProxy(e.target.value)}
-                    className="w-full px-3 py-1.5 rounded bg-slate-900 border border-slate-800 text-slate-200 focus:outline-none focus:border-blue-500"
-                  />
-                </div>
+              <div className="text-slate-400 text-[11px] flex items-center">
+                <span>Note: Global API Key settings are managed centrally in AI Agent Center. Horizon automatically uses the unified engine configuration.</span>
               </div>
             </div>
 
             <div>
-              <label className="text-slate-400 block mb-2">Preset Intelligence Sources & Toggles</label>
+              <label className="text-slate-400 block mb-2">Intelligence Source Feed Toggles</label>
               <div className="flex flex-wrap gap-2">
                 {[
                   { id: 'hackernews', label: 'HackerNews (150+ pts)' },
@@ -305,24 +290,13 @@ export const MarketIntelligencePage: React.FC = () => {
                 ))}
               </div>
             </div>
-
-            <div className="flex justify-end pt-2 border-t border-slate-800">
-              <button
-                type="button"
-                onClick={handleSaveConfig}
-                disabled={isSaving}
-                className="px-4 py-1.5 rounded bg-blue-600 hover:bg-blue-500 text-white font-semibold transition-colors"
-              >
-                {isSaving ? 'Saving...' : 'Save Configuration & Update .env / config.json'}
-              </button>
-            </div>
           </div>
         )}
 
         {/* Embedded Console & Briefing Reader Layout */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
           {/* Embedded Terminal (Console Logs) - 5 cols */}
-          <div className="lg:col-span-5 flex flex-col h-[380px] bg-slate-950 rounded border border-slate-800 font-mono text-xs overflow-hidden">
+          <div className="lg:col-span-5 flex flex-col h-[400px] bg-slate-950 rounded border border-slate-800 font-mono text-xs overflow-hidden">
             <div className="flex items-center justify-between px-3 py-2 bg-slate-900 border-b border-slate-800 text-slate-400 text-[11px]">
               <span className="flex items-center gap-1.5">
                 <Terminal className="w-3.5 h-3.5 text-emerald-400" />
@@ -349,13 +323,13 @@ export const MarketIntelligencePage: React.FC = () => {
           </div>
 
           {/* Bilingual Briefing Reader - 7 cols */}
-          <div className="lg:col-span-7 flex flex-col h-[380px] bg-slate-950 rounded border border-slate-800 overflow-hidden">
+          <div className="lg:col-span-7 flex flex-col h-[400px] bg-slate-950 rounded border border-slate-800 overflow-hidden">
             <div className="flex items-center justify-between px-3 py-2 bg-slate-900 border-b border-slate-800 text-slate-300 text-xs font-mono">
               <span className="flex items-center gap-1.5 font-bold">
                 <Layers className="w-3.5 h-3.5 text-blue-400" />
                 {activeBriefing?.title || 'Daily Bilingual Intelligence Reader'}
               </span>
-              <div className="flex items-center gap-1">
+              <div className="flex items-center gap-2">
                 {(['ALL', 'tech', 'finance'] as const).map((cat) => (
                   <button
                     key={cat}
@@ -377,13 +351,46 @@ export const MarketIntelligencePage: React.FC = () => {
               {activeBriefing ? (
                 <>
                   <div className="p-3 rounded bg-slate-900/60 border border-slate-800 space-y-2 font-sans">
-                    <div className="text-xs font-bold text-blue-400">
-                      {locale === 'zh' ? '中文简报摘要' : 'Bilingual Executive Summary'}
+                    <div className="flex items-center justify-between">
+                      <div className="text-xs font-bold text-blue-400">
+                        {locale === 'zh' ? '中文简报摘要' : 'Bilingual Executive Summary'}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={handleAnalyzePortfolioImpact}
+                        disabled={isAnalyzing}
+                        className="flex items-center gap-1.5 px-3 py-1 rounded bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white text-xs font-semibold shadow-md transition-all disabled:opacity-50"
+                      >
+                        <Sparkles className={`w-3.5 h-3.5 ${isAnalyzing ? 'animate-spin' : ''}`} />
+                        <span>{isAnalyzing ? 'Analyzing Portfolio...' : 'Ask Unified Agent to Analyze Portfolio Impact'}</span>
+                      </button>
                     </div>
                     <div className="whitespace-pre-wrap text-slate-300 text-xs">
                       {locale === 'zh' ? activeBriefing.content_zh : activeBriefing.content_en}
                     </div>
                   </div>
+
+                  {/* Portfolio Impact Analysis Drawer / Result */}
+                  {analysisResult && (
+                    <div className="p-3 rounded bg-blue-950/40 border border-blue-800/60 space-y-2 font-sans animate-fadeIn">
+                      <div className="flex items-center justify-between border-b border-blue-800/40 pb-1.5">
+                        <span className="text-xs font-bold text-blue-300 flex items-center gap-1.5">
+                          <Sparkles className="w-3.5 h-3.5 text-blue-400" />
+                          Unified Agent Portfolio Impact Assessment (Research Mode)
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setAnalysisResult(null)}
+                          className="text-slate-400 hover:text-white"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                      <div className="text-slate-200 text-xs whitespace-pre-wrap leading-relaxed">
+                        {analysisResult}
+                      </div>
+                    </div>
+                  )}
 
                   <div className="space-y-3 font-mono">
                     <div className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">

@@ -99,7 +99,7 @@ export const MarketIntelligencePage: React.FC = () => {
     setAnalysisResult(null);
     try {
       const holdingsSummary = holdings
-        .map((h) => `${h.symbol} (${h.name}): ${h.shares} shares, cost $${h.costBasisUSD}, market val $${h.marketValueUSD}`)
+        .map((h) => `${h.symbol}: market val $${h.marketValue}`)
         .join('; ');
 
       const prompt = `Analyze the portfolio impact of today's Horizon Intelligence Briefing: "${activeBriefing.title}".
@@ -183,7 +183,7 @@ Please cross-reference high-scoring intelligence items against my current positi
               <div className="flex items-center gap-2 text-xs text-slate-400 font-mono mt-0.5">
                 <span>Model: <span className="text-blue-400">{horizonStatus?.config?.model || 'Inherited from O-Finance'}</span></span>
                 <span>|</span>
-                <span>API Key Status: {horizonStatus?.config?.api_key_configured ? (
+                <span>API Key Status: {Boolean(horizonStatus?.config?.api_key_masked && horizonStatus?.config?.api_key_masked !== "not-configured") ? (
                   <span className="text-emerald-400">Configured (Unified Vault)</span>
                 ) : (
                   <span className="text-amber-400">Unconfigured</span>
@@ -195,7 +195,7 @@ Please cross-reference high-scoring intelligence items against my current positi
           </div>
 
           <div className="flex items-center gap-2">
-            {!horizonStatus?.config?.api_key_configured && (
+            {!Boolean(horizonStatus?.config?.api_key_masked && horizonStatus?.config?.api_key_masked !== "not-configured") && (
               <button
                 type="button"
                 onClick={() => navigate('/agent-center')}

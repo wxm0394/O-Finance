@@ -102,12 +102,31 @@ class OFinanceAssistantRuntime:
     Central Pydantic AI Harness Runtime.
     Manages 6 Task Mode Profiles, validates tool calls via SecurityGuard,
     binds tools to live Beancount/Domain data, and handles LLM REST calls with scaffold fallback.
+    Supports custom model rotation when enabled in global settings.
     """
 
     SUPPORTED_MODES = VALID_TASK_MODES
 
+    # Class-level rotation state: tracks the next model index for round-robin rotation
+    _rotation_index: int = 0
+
     def __init__(self, model_name: Optional[str] = None):
         self.model_name = model_name or settings.gemini_model
+
+    @classmethod
+    def _get_rotation_model(cls) -> Optional[str]:
+        """
+        Returns the next model name from custom_model_order_list via round-robin rotation,
+        or None if rotation is disabled or no custom models are configured.
+        """
+        if not settings.model_rotation_enabled:
+            return None
+        model_list = settings.custom_model_order_list
+        if not model_list or len(model_list) == 0:
+            return None
+        idx = cls._rotation_index % len(model_list)
+        cls._rotation_index = idx + 1
+        return model_list[idx]
 
     @classmethod
     def get_mode_profile(cls, task_mode: AssistantTaskMode) -> ModeProfile:
@@ -245,6 +264,11 @@ class OFinanceAssistantRuntime:
         active_key = settings.active_api_key
         active_model = settings.active_model
         active_url = settings.active_base_url
+
+        # Model rotation: override active_model with next model from custom order
+        rotation_model = self._get_rotation_model()
+        if rotation_model:
+            active_model = rotation_model
 
         # 1. Local Ollama Provider
         if "ollama" in prov and active_url:

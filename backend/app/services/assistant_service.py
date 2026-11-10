@@ -147,6 +147,8 @@ class AssistantService:
             llm_base_url=settings.llm_base_url,
             llm_model=settings.active_model,
             api_key_masked=masked_key,
+            custom_model_order=settings.custom_model_order_list,
+            model_rotation_enabled=settings.model_rotation_enabled,
         )
 
     @classmethod
@@ -172,6 +174,13 @@ class AssistantService:
         if req.api_key and req.api_key.strip():
             settings.llm_api_key = req.api_key.strip()
 
+        # Set custom model rotation settings if provided
+        if req.custom_model_order is not None:
+            # Convert list to JSON string for Settings storage
+            settings.custom_model_order = json.dumps(req.custom_model_order)
+        if req.model_rotation_enabled is not None:
+            settings.model_rotation_enabled = req.model_rotation_enabled
+
         # Persist to local vault for desktop restart survival (non-pytest only)
         if "pytest" not in sys.modules:
             settings.persist_llm_config()
@@ -192,6 +201,8 @@ class AssistantService:
                     "base_url": settings.llm_base_url,
                     "model_name": settings.active_model,
                     "key_updated": bool(req.api_key and req.api_key.strip()),
+                    "custom_model_order": req.custom_model_order,
+                    "model_rotation_enabled": req.model_rotation_enabled,
                     "horizon_synced": True,
                 },
             )
@@ -302,7 +313,22 @@ class AssistantService:
             )
 
         runtime = OFinanceAssistantRuntime()
-        steps = runtime.generate_scaffold_tool_steps(req.task_mode, req.prompt)
+
+        # Execute real LLM inference (with model rotation support)
+        llm_result = await runtime.execute_llm_inference(
+            task_mode=req.task_mode,
+            prompt=req.prompt,
+        )
+        llm_success = llm_result.get("success", False)
+        llm_response = llm_result.get("response", "")
+        llm_tokens = llm_result.get("tokens_used", 0)
+        llm_cost = llm_result.get("estimated_cost_usd", 0.0)
+        llm_provider_used = llm_result.get("provider", settings.llm_provider)
+        llm_tool_steps = llm_result.get("tool_steps", [])
+
+        # Track spend
+        if llm_success and llm_cost > 0:
+            cls._increment_spend_usd(llm_cost)
 
         # Evaluate confidence gate
         effective_confidence = (
@@ -314,7 +340,8 @@ class AssistantService:
 
         approval_task_id: Optional[str] = None
         requires_approval = False
-        run_status: str = "scaffold_not_implemented"
+        run_status: str = "completed" if llm_success else "scaffold_fallback"
+        is_implemented = llm_success
 
         # Audit logging if session is present
         if session:
@@ -330,6 +357,11 @@ class AssistantService:
                     "task_mode": req.task_mode,
                     "confidence": effective_confidence,
                     "is_low_confidence": is_low_confidence,
+                    "llm_success": llm_success,
+                    "tokens_used": llm_tokens,
+                    "estimated_cost_usd": llm_cost,
+                    "provider_used": llm_provider_used,
+                    "model_rotation_enabled": settings.model_rotation_enabled,
                 },
             )
 
@@ -361,12 +393,16 @@ class AssistantService:
                 f"0.85 threshold. Created PENDING approval task."
             )
         else:
-            msg = (
-                f"P2.1 Backend Foundation Contract Verified: "
-                f"Received '{req.task_mode}' task request for OFinanceAssistant ({execution_origin}). "
-                f"Full Pydantic AI runner harness will be attached in Phase 2.2. "
-                f"No synthetic LLM tokens were billed."
-            )
+            if llm_success:
+                msg = (
+                    f"Task '{req.task_mode}' completed via {llm_provider_used} "
+                    f"({llm_tokens} tokens, ${llm_cost:.4f} USD)."
+                )
+            else:
+                msg = (
+                    f"Task '{req.task_mode}' executed with scaffold fallback "
+                    f"(LLLM provider unreachable or unconfigured)."
+                )
 
         return AssistantRunResponseDto(
             task_id=task_id,
@@ -374,11 +410,11 @@ class AssistantService:
             prompt=req.prompt,
             execution_origin=execution_origin,
             status=run_status,  # type: ignore
-            is_implemented=False,
+            is_implemented=is_implemented,
             message=msg,
-            tool_steps=[],
-            tokens_used=None,
-            estimated_cost_usd=None,
+            tool_steps=[step.model_dump() for step in llm_tool_steps] if llm_tool_steps and hasattr(llm_tool_steps[0], 'model_dump') else [],
+            tokens_used=llm_tokens if llm_success else None,
+            estimated_cost_usd=llm_cost if llm_success else None,
             requires_human_approval=requires_approval,
             created_at=datetime.now(timezone.utc).isoformat(),
         )

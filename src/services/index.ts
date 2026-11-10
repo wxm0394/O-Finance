@@ -574,17 +574,33 @@ export const AssistantService = {
       supportedTaskModes: TASK_MODE_PROFILES.map((p) => p.mode),
     })),
   getConfig: () => ApiClient.request('/api/v1/assistant/config', () => INITIAL_UNIFIED_MODEL_CONFIG),
-  updateConfig: (payload: { provider?: string; base_url?: string; model_name?: string; api_key?: string }) =>
+  updateConfig: (payload: {
+    provider?: string;
+    base_url?: string;
+    model_name?: string;
+    api_key?: string;
+    custom_model_order?: string[];
+    model_rotation_enabled?: boolean;
+  }) =>
     ApiClient.request('/api/v1/assistant/config', () => ({
       ...INITIAL_UNIFIED_MODEL_CONFIG,
       provider: payload.provider || INITIAL_UNIFIED_MODEL_CONFIG.provider,
       base_url: payload.base_url || INITIAL_UNIFIED_MODEL_CONFIG.base_url,
       model: payload.model_name || INITIAL_UNIFIED_MODEL_CONFIG.model,
+      custom_model_order: payload.custom_model_order ?? INITIAL_UNIFIED_MODEL_CONFIG.custom_model_order,
+      model_rotation_enabled: payload.model_rotation_enabled ?? INITIAL_UNIFIED_MODEL_CONFIG.model_rotation_enabled,
     }), {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
-  probeConnection: (payload: { provider?: string; base_url?: string; model_name?: string; api_key?: string }) =>
+  probeConnection: (payload: {
+    provider?: string;
+    base_url?: string;
+    model_name?: string;
+    api_key?: string;
+    custom_model_order?: string[];
+    model_rotation_enabled?: boolean;
+  }) =>
     ApiClient.request('/api/v1/assistant/probe', () => ({
       reachable: true,
       latency_ms: 124.5,

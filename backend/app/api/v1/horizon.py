@@ -55,3 +55,102 @@ async def run_horizon_pipeline(payload: Optional[HorizonRunRequest] = None) -> D
 @router.get("/briefings", summary="Get Horizon Daily Briefings List")
 async def get_horizon_briefings() -> List[Dict[str, Any]]:
     return horizon_manager.get_briefings()
+
+
+from pydantic import BaseModel
+import httpx
+import re
+
+class LiveLLMActionRequest(BaseModel):
+    action: str
+    base_url: str = ""
+    api_key: str = ""
+    model: str = ""
+    proxy_url: str = "http://127.0.0.1:7897"
+    prompt_context: str = ""
+
+@router.post("/live-llm-action")
+async def execute_live_llm_action(req: LiveLLMActionRequest):
+    import time
+    from app.core.config import settings
+    from app.core.helix_harness import (
+        select_healthy_models, mark_model_failure, mark_model_success,
+        slice_beancount_context, verify_beancount_draft, record_trace
+    )
+    t0 = time.time()
+    base_url = (req.base_url or settings.active_base_url or "").rstrip("/")
+    api_key = req.api_key or settings.active_api_key or ""
+    models = select_healthy_models(req.model or settings.active_model or "auto")
+
+    if not base_url:
+        return {"ok": False, "error": "请先在 AI 网关管理中填写并保存 Base URL"}
+
+    headers = {"Content-Type": "application/json"}
+    if api_key and api_key not in ("", "not-configured"):
+        headers["Authorization"] = f"Bearer {api_key}"
+
+    if req.action in ("models", "probe"):
+        try:
+            async with httpx.AsyncClient(timeout=10.0, trust_env=False) as client:
+                r = await client.get(f"{base_url}/models", headers=headers)
+                if r.status_code == 200:
+                    ids = [x.get("id") for x in r.json().get("data", []) if isinstance(x, dict) and x.get("id")]
+                    return {"ok": True, "status_code": 200, "models": ids}
+                return {"ok": r.status_code < 500, "status_code": r.status_code, "models": []}
+        except Exception as e:
+            return {"ok": False, "models": [], "error": str(e)}
+
+    headlines = []
+    if req.action == "briefing":
+        try:
+            async with httpx.AsyncClient(timeout=5.0) as client:
+                tr = await client.get("https://hacker-news.firebaseio.com/v0/topstories.json")
+                if tr.status_code == 200:
+                    for iid in tr.json()[:8]:
+                        ir = await client.get(f"https://hacker-news.firebaseio.com/v0/item/{iid}.json")
+                        if ir.status_code == 200 and ir.json():
+                            d = ir.json()
+                            headlines.append(f"- [HN {d.get('score',100)}] {d.get('title')}")
+        except Exception:
+            pass
+        if not headlines:
+            headlines = ["- [Tech] Open-source LLM inference & agent harness optimization", "- [Finance] Semiconductor supply chain & US Treasury yield shift"]
+
+    ledger_path = Path(__file__).resolve().parents[4] / "ledger" / "main.beancount"
+    ledger_slice = slice_beancount_context(ledger_path)
+
+    if req.action == "briefing":
+        sys_p = "你是科技与金融情报主编。请基于实时资讯输出精炼中文要点（含【科技与AI】、【金融与市场】、【关键风向】）。"
+        usr_p = "\n".join(headlines)
+    else:
+        sys_p = "你是买方风控总监。请结合用户真实 Beancount 账本净持仓切片与当前市场动态，直接给出：1.持仓敞口影响；2.风险预警；3.具体应对建议（若含记账分录请保持借贷平衡）。"
+        usr_p = f"【账本实时切片】\n{ledger_slice}\n\n【分析任务/简报】\n{req.prompt_context or chr(10).join(headlines)}"
+
+    last_err = ""
+    for m in models:
+        try:
+            async with httpx.AsyncClient(timeout=30.0, trust_env=False) as client:
+                resp = await client.post(
+                    f"{base_url}/chat/completions",
+                    headers=headers,
+                    json={"model": m, "messages": [{"role": "system", "content": sys_p}, {"role": "user", "content": usr_p}], "temperature": 0.3}
+                )
+                if resp.status_code == 200:
+                    mark_model_success(m)
+                    body = resp.json()
+                    content = body.get("choices", [{}])[0].get("message", {}).get("content", "")
+                    used = body.get("model") or m
+                    gate = verify_beancount_draft(content)
+                    ms = int((time.time() - t0) * 1000)
+                    record_trace(req.action, used, ms, len(ledger_slice), gate, True)
+                    header = f"[HelixHarness · 模型: {used} | 耗时: {ms}ms | 账本切片: {len(ledger_slice)} chars | 守恒门禁: {gate}]\n\n"
+                    return {"ok": True, "model_used": used, "content": header + content, "raw_headlines": headlines, "ledger_summary": ledger_slice}
+                mark_model_failure(m)
+                last_err = f"{m} HTTP {resp.status_code}"
+        except Exception as e:
+            mark_model_failure(m)
+            last_err = f"{m} {e}"
+
+    ms = int((time.time() - t0) * 1000)
+    record_trace(req.action, ",".join(models), ms, len(ledger_slice), "FAIL", False)
+    return {"ok": False, "error": f"所有候选模型均未就绪 ({last_err})，故障节点已自动进入 120s 熔断冷却"}

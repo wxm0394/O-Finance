@@ -68,6 +68,9 @@ class UnifiedModelConfigDto(BaseModel):
     llm_model: Optional[str] = None
     api_key_masked: Optional[str] = None
     # CRITICAL: Under no circumstances should raw GEMINI_API_KEY / LLM_API_KEY be present here.
+    # Custom model rotation fields
+    custom_model_order: Optional[List[str]] = None
+    model_rotation_enabled: bool = False
 
 
 class UpdateAssistantConfigRequest(BaseModel):
@@ -75,6 +78,8 @@ class UpdateAssistantConfigRequest(BaseModel):
     base_url: str = Field(default="https://api.openai.com/v1")
     model_name: str = Field(default="gpt-4o")
     api_key: Optional[str] = None
+    custom_model_order: Optional[List[str]] = None
+    model_rotation_enabled: bool = False
 
 
 class AssistantProbeResponseDto(BaseModel):

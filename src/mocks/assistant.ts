@@ -76,6 +76,8 @@ export const INITIAL_UNIFIED_MODEL_CONFIG: UnifiedModelConfig = {
   max_output_tokens: 4096,
   daily_budget_usd: 25.0,
   per_task_budget_usd: 0.75,
+  custom_model_order: [],
+  model_rotation_enabled: false,
 };
 
 export const TASK_MODE_PROFILES: TaskModeProfile[] = [

@@ -97,6 +97,16 @@ class Settings(BaseSettings):
         alias="OLLAMA_MODEL",
     )
 
+    # Custom Model Rotation
+    custom_model_order: Optional[str] = Field(
+        default=None,
+        alias="CUSTOM_MODEL_ORDER",
+    )
+    model_rotation_enabled: bool = Field(
+        default=False,
+        alias="MODEL_ROTATION_ENABLED",
+    )
+
     # Budgets & Limits
     assistant_daily_budget_usd: float = Field(
         default=25.0,
@@ -155,6 +165,19 @@ class Settings(BaseSettings):
         return self.llm_base_url or "https://api.openai.com/v1"
 
     @property
+    def custom_model_order_list(self) -> Optional[List[str]]:
+        """Parse custom_model_order JSON string into a list of model names."""
+        if not self.custom_model_order:
+            return None
+        try:
+            result = json.loads(self.custom_model_order)
+            if isinstance(result, list):
+                return result
+        except (json.JSONDecodeError, TypeError):
+            pass
+        return None
+
+    @property
     def is_gemini_key_configured(self) -> bool:
         """
         Returns True ONLY if active API key or GEMINI_API_KEY is non-empty.
@@ -196,6 +219,8 @@ class Settings(BaseSettings):
             "llm_base_url": self.llm_base_url,
             "llm_model": self.llm_model,
             "llm_api_key": self.llm_api_key,
+            "custom_model_order": self.custom_model_order,
+            "model_rotation_enabled": self.model_rotation_enabled,
         }
         
         try:
@@ -235,3 +260,5 @@ if "pytest" not in sys.modules:
         settings.llm_base_url = vault_data.get("llm_base_url", settings.llm_base_url)
         settings.llm_model = vault_data.get("llm_model", settings.llm_model)
         settings.llm_api_key = vault_data.get("llm_api_key", settings.llm_api_key)
+        settings.custom_model_order = vault_data.get("custom_model_order", settings.custom_model_order)
+        settings.model_rotation_enabled = vault_data.get("model_rotation_enabled", settings.model_rotation_enabled)

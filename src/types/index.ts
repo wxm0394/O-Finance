@@ -268,6 +268,10 @@ export interface UnifiedModelConfig {
   max_output_tokens: number;
   daily_budget_usd: number;
   per_task_budget_usd: number;
+  /** Ordered list of model names for round-robin rotation. Empty = disabled. */
+  custom_model_order: string[];
+  /** Whether round-robin model rotation is active. */
+  model_rotation_enabled: boolean;
 }
 
 export interface ModelProviderPreset {

@@ -56,3 +56,5 @@ public/assets/aistudio/
 *.vault.json
 .ofinance_*_vault.json
 *.db
+
+backend/logs/

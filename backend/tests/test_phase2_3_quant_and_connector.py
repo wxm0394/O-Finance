@@ -214,3 +214,50 @@ async def test_api_v1_market_intelligence_endpoints(async_client: AsyncClient):
     )
     assert resp3.status_code == 400
     assert "Security Policy Violation" in resp3.json()["detail"]
+
+
+def test_backtest_real_indicators_and_parameter_sensitivity():
+    """Verify parameter changes in momentum and quality_low_vol_fcf affect allocation and win_rate is genuine."""
+    mom_short = run_parameterized_backtest(
+        strategy_id="cross_sectional_momentum",
+        symbols=["AAPL", "MSFT", "NVDA", "ASML"],
+        start_date="2026-01-01",
+        end_date="2026-03-15",
+        parameters={"lookback_days": 5, "top_n": 1},
+    )
+    mom_long = run_parameterized_backtest(
+        strategy_id="cross_sectional_momentum",
+        symbols=["AAPL", "MSFT", "NVDA", "ASML"],
+        start_date="2026-01-01",
+        end_date="2026-03-15",
+        parameters={"lookback_days": 30, "top_n": 2},
+    )
+    assert mom_short["final_capital"] != mom_long["final_capital"]
+    assert 0.0 <= mom_short["win_rate_pct"] < 100.0
+
+    bb_res = run_parameterized_backtest(
+        strategy_id="bollinger_rsi_mean_reversion",
+        symbols=["AAPL", "MSFT", "NVDA"],
+        start_date="2026-01-01",
+        end_date="2026-03-15",
+        parameters={"window": 12, "num_std": 1.5, "rsi_period": 10, "rsi_oversold": 35, "rsi_overbought": 65},
+    )
+    assert 0.0 <= bb_res["win_rate_pct"] <= 100.0
+
+
+async def test_daily_analysis_v336_sniper_and_cjk_pinyin_query():
+    """Verify daily_stock_analysis v3.36.0 consensus strip, sniper points, and CJK/Pinyin query filtering."""
+    res_zsyh = await fetch_reports(base_url="http://127.0.0.1:8090", timeout=0.05, query="zsyh")
+    assert len(res_zsyh["reports"]) == 1
+    cmb = res_zsyh["reports"][0]
+    assert cmb["symbol"] == "600036.SH"
+    assert cmb["name_zh"] == "招商银行"
+    assert "consensus_strip" in cmb
+    assert "sniper_points" in cmb
+    assert cmb["sniper_points"]["currency"] == "CNY"
+    assert cmb["sniper_points"]["ideal_buy"] < cmb["sniper_points"]["current_price"]
+    assert cmb["sniper_points"]["stop_loss"] < cmb["sniper_points"]["ideal_buy"]
+
+    res_nvda = await fetch_reports(base_url="http://127.0.0.1:8090", timeout=0.05, query="英伟达")
+    assert len(res_nvda["reports"]) == 1
+    assert res_nvda["reports"][0]["symbol"] == "NVDA"

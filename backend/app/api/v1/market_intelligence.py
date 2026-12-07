@@ -53,14 +53,15 @@ async def get_connector_status(
     response_model=ReportsResponseDto,
     summary="Fetch Research Reports from Connector",
     description="Fetches research report stream from external daily analysis connector on port 8090. "
-    "Returns graceful fallback stream when port is inactive.",
+    "Supports CJK / Pinyin / Ticker filtering via `query` parameter.",
 )
 async def get_research_reports(
-    base_url: Optional[str] = Query(None, description="Optional target URL override.")
+    base_url: Optional[str] = Query(None, description="Optional target URL override."),
+    query: Optional[str] = Query(None, description="Optional CJK, Pinyin initial, or Ticker search query."),
 ) -> ReportsResponseDto:
     target_url = base_url or settings.daily_analysis_api_url or "http://127.0.0.1:8090"
     try:
-        res = await fetch_reports(base_url=target_url)
+        res = await fetch_reports(base_url=target_url, query=query)
         return ReportsResponseDto(
             status=res.get("status", "not_connected"),
             connector_id=res.get("connector_id", "daily_analysis_connector"),

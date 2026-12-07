@@ -248,3 +248,60 @@ async def test_assistant_config_and_probe_integration(async_client: AsyncClient)
     assert probe_data["provider"] == "openai_compatible"
     assert probe_data["base_url"] == "https://api.openrouter.ai/v1"
     assert probe_data["model"] == "anthropic/claude-3.5-sonnet"
+
+
+def test_helix_harness_slice_comma_and_ticker_context(tmp_path):
+    """Verify slice_beancount_context supports comma-formatted numbers and ticker postings."""
+    from app.core.helix_harness import slice_beancount_context, verify_beancount_draft
+
+    ledger_file = tmp_path / "comma_ledger.beancount"
+    ledger_file.write_text(
+        '2026-01-01 * "Opening" "Init with commas and equity holdings"\n'
+        '  Assets:Banks:Checking:USBank  10,000.00 USD\n'
+        '  Assets:Brokerage:IBKR  25,000.00 USD\n'
+        '  Assets:Brokerage:IBKR  45 NVDA\n'
+        '  Assets:Brokerage:A-Share  2,000 600036.SH\n'
+        '  Equity:Opening-Balances  -35,000.00 USD\n',
+        encoding="utf-8",
+    )
+
+    sliced = slice_beancount_context(ledger_file)
+    assert "USD: 35,000.00" in sliced
+    assert "NVDA: 45.00 sh" in sliced
+    assert "600036.SH: 2,000.00 sh" in sliced
+
+    draft_check = verify_beancount_draft(
+        "<think>Let me draft a balanced dividend posting</think>\n"
+        '2026-12-11 * "IBKR" "NVDA Dividend"\n'
+        '  Assets:Brokerage:IBKR  1,250.00 USD\n'
+        '  Income:Dividends  -1,250.00 USD\n'
+    )
+    assert draft_check == "PASS (借贷守恒)"
+
+
+def test_helix_harness_strip_reasoning_and_mab_circuit_breaker():
+    """Verify <think> reasoning stripper and 3-state circuit breaker + MAB weight calculation."""
+    from app.core.helix_harness import (
+        strip_reasoning_and_preamble,
+        select_healthy_models,
+        mark_model_failure,
+        mark_model_success,
+        get_harness_health_snapshot,
+    )
+
+    raw_output = "<think>\nStep 1: check portfolio exposure.\nStep 2: compute VaR.\n</think>\n【持仓风控结论】借贷守恒通过。"
+    assert strip_reasoning_and_preamble(raw_output) == "【持仓风控结论】借贷守恒通过。"
+
+    spec = "deepseek-r1,qwen-plus,claude-3-5-sonnet"
+    mark_model_success("qwen-plus", latency_ms=220)
+    mark_model_failure("deepseek-r1", latency_ms=3500)
+
+    ordered = select_healthy_models(spec)
+    assert ordered[0] == "qwen-plus"
+    assert "deepseek-r1" not in ordered[:2]
+
+    snapshot = get_harness_health_snapshot(spec)
+    by_name = {m["model"]: m for m in snapshot["models"]}
+    assert by_name["deepseek-r1"]["circuit_state"] == "open"
+    assert by_name["qwen-plus"]["circuit_state"] == "closed"
+    assert by_name["qwen-plus"]["weight_pct"] > by_name["deepseek-r1"]["weight_pct"]

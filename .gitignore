@@ -58,3 +58,4 @@ public/assets/aistudio/
 *.db
 
 backend/logs/
+backend/data/horizon/

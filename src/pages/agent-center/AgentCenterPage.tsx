@@ -1,4 +1,14 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
+import {
+  Cpu,
+  ShieldCheck,
+  Terminal,
+  Activity,
+  CheckCircle2,
+  AlertTriangle,
+  Play,
+  RefreshCw,
+} from 'lucide-react';
 
 export interface SavedGatewayProfile {
   id: string;
@@ -9,6 +19,91 @@ export interface SavedGatewayProfile {
   isActive: boolean;
 }
 
+interface HarnessModelHealth {
+  model: string;
+  circuit_state: 'closed' | 'open' | 'half_open';
+  alpha: number;
+  beta: number;
+  mab_score: number;
+  weight_pct: number;
+  ema_latency_ms: number;
+  consecutive_failures: number;
+  total_success: number;
+  total_failure: number;
+  cooldown_remaining_sec: number;
+}
+
+interface ToolStepItem {
+  step_number: number;
+  tool_name: string;
+  category: string;
+  call_signature: string;
+  status: string;
+  duration_ms: number;
+  finding: string;
+}
+
+type TaskModeId =
+  | 'accounting'
+  | 'portfolio_analysis'
+  | 'research'
+  | 'quantitative_research'
+  | 'audit'
+  | 'risk_analysis';
+
+interface TaskModeMeta {
+  id: TaskModeId;
+  label: string;
+  risk: 'LOW' | 'MEDIUM' | 'HIGH';
+  tools: string[];
+  defaultPrompt: string;
+}
+
+const TASK_MODES: TaskModeMeta[] = [
+  {
+    id: 'portfolio_analysis',
+    label: '组合持仓与敞口归因 (Portfolio)',
+    risk: 'LOW',
+    tools: ['read_holdings', 'read_accounts', 'calculate_exposure'],
+    defaultPrompt: '结合我当前 Beancount 账本持仓与除息日历，分析多币种集中度风险、半导体敞口与对冲建议',
+  },
+  {
+    id: 'accounting',
+    label: '复式记账与分录草拟 (Accounting)',
+    risk: 'MEDIUM',
+    tools: ['read_accounts', 'query_accounts', 'draft_beancount_entry'],
+    defaultPrompt: '读取当前 Beancount 账户余额，并为 IBKR 收到 NVDA 季度股息 $45.00 草拟借贷守恒记账分录',
+  },
+  {
+    id: 'research',
+    label: '个股与行业深度投研 (Research)',
+    risk: 'LOW',
+    tools: ['fetch_daily_analysis_reports', 'summarize_sector_catalysts'],
+    defaultPrompt: '结合 daily_stock_analysis v3.36.0 狙击点位，评估 NVDA、ASML 与 600036.SH 招商银行的买点赔率',
+  },
+  {
+    id: 'quantitative_research',
+    label: '量化回测与因子实验 (Quant)',
+    risk: 'MEDIUM',
+    tools: ['run_strategy_backtest', 'compare_factor_weights'],
+    defaultPrompt: '对比布林带+Wilder RSI 均值回归策略与低波+FCF自由现金流因子策略在当前持仓上的风控表现',
+  },
+  {
+    id: 'audit',
+    label: '借贷守恒与合规审计 (Audit)',
+    risk: 'LOW',
+    tools: ['verify_double_entry_balance', 'run_bean_check', 'inspect_audit_trail'],
+    defaultPrompt: '对主账本执行借贷守恒校验 (bean-check)，排查跨币种分录异常并输出审计结论',
+  },
+  {
+    id: 'risk_analysis',
+    label: 'VaR 风险度量与压力测试 (Risk)',
+    risk: 'HIGH',
+    tools: ['calculate_risk_metrics', 'stress_test_drawdown'],
+    defaultPrompt: '计算当前多资产组合的 95% VaR 与最大回撤敞口，模拟纳指回调 10% 时的净值冲击与止损纪律',
+  },
+];
+
 const KEY = 'ofinance_gateway_profiles_v1';
 
 export const AgentCenterPage: React.FC = () => {
@@ -16,21 +111,54 @@ export const AgentCenterPage: React.FC = () => {
   const [editId, setEditId] = useState<string | null>(null);
   const [name, setName] = useState('主力网关');
   const [baseUrl, setBaseUrl] = useState('https://railways.astana.qzz.io/v1');
-  const [modelId, setModelId] = useState('');
+  const [modelId, setModelId] = useState('auto');
   const [apiKey, setApiKey] = useState('');
   const [models, setModels] = useState<string[]>([]);
   const [msg, setMsg] = useState('');
-  const [prompt, setPrompt] = useState('结合我当前 Beancount 账本持仓，分析集中度风险与对冲建议');
+
+  // Task Mode & Execution Timeline State
+  const [activeMode, setActiveMode] = useState<TaskModeId>('portfolio_analysis');
+  const [prompt, setPrompt] = useState(TASK_MODES[0].defaultPrompt);
+  const [toolSteps, setToolSteps] = useState<ToolStepItem[]>([]);
+  const [approvalRequired, setApprovalRequired] = useState(false);
+  const [runtimeSummary, setRuntimeSummary] = useState('');
   const [out, setOut] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [harnessModels, setHarnessModels] = useState<HarnessModelHealth[]>([]);
+
+  const refreshHarnessHealth = useCallback(async (spec?: string) => {
+    try {
+      const targetSpec = spec ?? modelId ?? 'auto';
+      const r = await fetch(`/api/v1/horizon/harness-health?models=${encodeURIComponent(targetSpec)}`);
+      if (r.ok) {
+        const d = await r.json();
+        if (Array.isArray(d.models)) {
+          setHarnessModels(d.models);
+        }
+      }
+    } catch {
+      // ignore offline telemetry fetch error
+    }
+  }, [modelId]);
 
   useEffect(() => {
     try {
       const arr: SavedGatewayProfile[] = JSON.parse(localStorage.getItem(KEY) || '[]');
       setList(arr);
       const act = arr.find((x) => x.isActive) || arr[0];
-      if (act) { setName(act.name); setBaseUrl(act.baseUrl); setModelId(act.modelId); setApiKey(act.apiKey); }
-    } catch {}
-  }, []);
+      if (act) {
+        setName(act.name);
+        setBaseUrl(act.baseUrl);
+        setModelId(act.modelId);
+        setApiKey(act.apiKey);
+        refreshHarnessHealth(act.modelId);
+      } else {
+        refreshHarnessHealth('auto');
+      }
+    } catch {
+      refreshHarnessHealth('auto');
+    }
+  }, [refreshHarnessHealth]);
 
   const saveList = (next: SavedGatewayProfile[]) => {
     setList(next);
@@ -38,62 +166,445 @@ export const AgentCenterPage: React.FC = () => {
   };
 
   const onSave = async () => {
-    if (!baseUrl.trim()) { setMsg('请填 Base URL'); return; }
+    if (!baseUrl.trim()) {
+      setMsg('请填 Base URL');
+      return;
+    }
     const id = editId || 'gw-' + Date.now();
-    const item: SavedGatewayProfile = { id, name: name || '网关', baseUrl: baseUrl.trim(), modelId: modelId.trim() || 'auto', apiKey: apiKey.trim(), isActive: true };
-    const next = list.some((x) => x.id === id) ? list.map((x) => (x.id === id ? item : { ...x, isActive: false })) : [...list.map((x) => ({ ...x, isActive: false })), item];
-    saveList(next); setEditId(null);
-    await fetch('/api/v1/assistant/config', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ provider: 'openai_compatible', model_name: item.modelId, base_url: item.baseUrl, api_key: item.apiKey }) }).catch(() => {});
+    const item: SavedGatewayProfile = {
+      id,
+      name: name || '网关',
+      baseUrl: baseUrl.trim(),
+      modelId: modelId.trim() || 'auto',
+      apiKey: apiKey.trim(),
+      isActive: true,
+    };
+    const next = list.some((x) => x.id === id)
+      ? list.map((x) => (x.id === id ? item : { ...x, isActive: false }))
+      : [...list.map((x) => ({ ...x, isActive: false })), item];
+    saveList(next);
+    setEditId(null);
+    await fetch('/api/v1/assistant/config', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        provider: 'openai_compatible',
+        model_name: item.modelId,
+        base_url: item.baseUrl,
+        api_key: item.apiKey,
+      }),
+    }).catch(() => {});
+    refreshHarnessHealth(item.modelId);
     setMsg('✓ 已保存并激活: ' + item.name + ' (' + item.modelId + ')');
   };
 
-  const onCall = async (act: string) => {
+  const onGatewayAction = async (act: 'probe' | 'models') => {
     setMsg('正在请求网关...');
     try {
-      const r = await fetch('/api/v1/horizon/live-llm-action', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: act, base_url: baseUrl.trim(), api_key: apiKey.trim(), model: modelId.trim() || 'auto', prompt_context: prompt }) });
+      const r = await fetch('/api/v1/horizon/live-llm-action', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: act,
+          base_url: baseUrl.trim(),
+          api_key: apiKey.trim(),
+          model: modelId.trim() || 'auto',
+        }),
+      });
       const d = await r.json();
-      if (act === 'impact') setOut(d.ok ? '[模型: ' + d.model_used + ']\n\n' + d.content : '错误: ' + d.error);
-      else if (d.ok) { if (d.models?.length) setModels(d.models); setMsg('✓ 网关连通正常'); }
-      else setMsg('✗ ' + d.error);
-    } catch (e) { setMsg('异常: ' + String(e)); }
+      if (d.harness_health?.models) {
+        setHarnessModels(d.harness_health.models);
+      }
+      if (d.ok) {
+        if (d.models?.length) setModels(d.models);
+        setMsg('✓ 网关连通正常');
+      } else {
+        setMsg('✗ ' + d.error);
+      }
+    } catch (e) {
+      setMsg('异常: ' + String(e));
+    }
   };
 
+  const onRunTask = async () => {
+    setBusy(true);
+    setMsg(`正在执行 [${activeMode}] 确定性账本工具链与 LLM 推演...`);
+    try {
+      // Step 1: Execute deterministic Beancount tool bindings via OFinanceAssistantRuntime
+      let toolContextText = '';
+      try {
+        const runResp = await fetch('/api/v1/assistant/run', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            task_mode: activeMode,
+            prompt,
+            base_currency: 'USD',
+            confidence_threshold: 0.85,
+          }),
+        });
+        if (runResp.ok) {
+          const runData = await runResp.json();
+          const steps: ToolStepItem[] = Array.isArray(runData.tool_steps) ? runData.tool_steps : [];
+          setToolSteps(steps);
+          setApprovalRequired(Boolean(runData.requires_human_approval));
+          setRuntimeSummary(runData.message || '');
+          toolContextText = steps
+            .map((s) => `[Step ${s.step_number} ${s.tool_name} (${s.duration_ms}ms)]: ${s.finding}`)
+            .join('\n');
+        }
+      } catch {
+        // continue to live LLM action even if local DB session is unavailable
+      }
+
+      // Step 2: Execute live LLM inference via HelixHarness with MAB routing & double-entry verification
+      const enrichedPrompt = [
+        `【任务模式】: ${activeMode}`,
+        `【用户指令】: ${prompt}`,
+        toolContextText ? `【Beancount 确定性工具执行结果】:\n${toolContextText}` : '',
+      ]
+        .filter(Boolean)
+        .join('\n\n');
+
+      const r = await fetch('/api/v1/horizon/live-llm-action', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'impact',
+          base_url: baseUrl.trim(),
+          api_key: apiKey.trim(),
+          model: modelId.trim() || 'auto',
+          prompt_context: enrichedPrompt,
+        }),
+      });
+      const d = await r.json();
+      if (d.harness_health?.models) {
+        setHarnessModels(d.harness_health.models);
+      }
+      if (d.ok) {
+        setOut(d.content);
+        setMsg(`✓ [${activeMode}] 执行完成 (模型: ${d.model_used})`);
+      } else {
+        setOut(
+          runtimeSummary
+            ? `【确定性账本工具链已完成，网关 LLM 未就绪 (${d.error})】\n\n${runtimeSummary}`
+            : '错误: ' + d.error
+        );
+        setMsg('✗ ' + d.error);
+      }
+    } catch (e) {
+      setMsg('异常: ' + String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const currentModeMeta = TASK_MODES.find((m) => m.id === activeMode) || TASK_MODES[0];
+
   return (
-    <div className="space-y-4 max-w-4xl mx-auto p-4 text-xs text-slate-200">
+    <div className="space-y-4 max-w-5xl mx-auto p-4 text-xs text-slate-200">
+      {/* Section 1: API Gateway & Model Rotation CRUD */}
       <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-3">
-        <div className="font-bold text-sm">1. API 网关与轮转模型管理（增 / 删 / 改 / 查 / 切换）</div>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="font-bold text-sm flex items-center gap-2">
+            <Cpu className="w-4 h-4 text-blue-400" />
+            1. API 网关与轮转模型管理（支持逗号分隔多模型 MAB 自适应轮转）
+          </div>
+          <button
+            type="button"
+            onClick={() => refreshHarnessHealth(modelId)}
+            className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 rounded text-[11px] flex items-center gap-1 text-slate-300"
+          >
+            <RefreshCw className="w-3 h-3" /> 刷新熔断器状态
+          </button>
+        </div>
+
         {list.map((p) => (
-          <div key={p.id} className="flex items-center justify-between bg-slate-950 p-2 rounded border border-slate-800">
-            <span>{p.isActive ? '🟢 ' : '⚪ '}{p.name} | {p.baseUrl} | <b>Model: {p.modelId}</b></span>
+          <div
+            key={p.id}
+            className="flex items-center justify-between bg-slate-950 p-2.5 rounded border border-slate-800"
+          >
+            <span>
+              {p.isActive ? '🟢 ' : '⚪ '}
+              <b>{p.name}</b> | <span className="font-mono text-slate-400">{p.baseUrl}</span> |{' '}
+              <b className="text-amber-300 font-mono">Model: {p.modelId}</b>
+            </span>
             <div className="flex gap-2">
-              {!p.isActive && <button onClick={() => { saveList(list.map((x) => ({ ...x, isActive: x.id === p.id }))); setName(p.name); setBaseUrl(p.baseUrl); setModelId(p.modelId); setApiKey(p.apiKey); }} className="px-2 py-0.5 bg-emerald-600 rounded">激活</button>}
-              <button onClick={() => { setEditId(p.id); setName(p.name); setBaseUrl(p.baseUrl); setModelId(p.modelId); setApiKey(p.apiKey); }} className="px-2 py-0.5 bg-slate-700 rounded">编辑</button>
-              <button onClick={() => saveList(list.filter((x) => x.id !== p.id))} className="px-2 py-0.5 bg-rose-800 rounded">删除</button>
+              {!p.isActive && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    saveList(list.map((x) => ({ ...x, isActive: x.id === p.id })));
+                    setName(p.name);
+                    setBaseUrl(p.baseUrl);
+                    setModelId(p.modelId);
+                    setApiKey(p.apiKey);
+                    refreshHarnessHealth(p.modelId);
+                  }}
+                  className="px-2 py-0.5 bg-emerald-600 rounded"
+                >
+                  激活
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setEditId(p.id);
+                  setName(p.name);
+                  setBaseUrl(p.baseUrl);
+                  setModelId(p.modelId);
+                  setApiKey(p.apiKey);
+                }}
+                className="px-2 py-0.5 bg-slate-700 rounded"
+              >
+                编辑
+              </button>
+              <button
+                type="button"
+                onClick={() => saveList(list.filter((x) => x.id !== p.id))}
+                className="px-2 py-0.5 bg-rose-800 rounded"
+              >
+                删除
+              </button>
             </div>
           </div>
         ))}
+
         <div className="grid grid-cols-1 md:grid-cols-4 gap-2">
-          <input value={name} onChange={(e) => setName(e.target.value)} placeholder="备注名" className="bg-slate-950 border border-slate-700 rounded p-2" />
-          <input value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} placeholder="Base URL" className="bg-slate-950 border border-slate-700 rounded p-2 font-mono" />
-          <input value={modelId} onChange={(e) => setModelId(e.target.value)} placeholder="你的轮转模型 ID" className="bg-slate-950 border border-slate-700 rounded p-2 font-mono text-amber-300" />
-          <input type="password" value={apiKey} onChange={(e) => setApiKey(e.target.value)} placeholder="API Key (sk-...)" className="bg-slate-950 border border-slate-700 rounded p-2 font-mono" />
+          <input
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            placeholder="备注名"
+            className="bg-slate-950 border border-slate-700 rounded p-2"
+          />
+          <input
+            value={baseUrl}
+            onChange={(e) => setBaseUrl(e.target.value)}
+            placeholder="Base URL"
+            className="bg-slate-950 border border-slate-700 rounded p-2 font-mono"
+          />
+          <input
+            value={modelId}
+            onChange={(e) => setModelId(e.target.value)}
+            placeholder="轮转模型 ID (可逗号分隔多个)"
+            className="bg-slate-950 border border-slate-700 rounded p-2 font-mono text-amber-300"
+          />
+          <input
+            type="password"
+            value={apiKey}
+            onChange={(e) => setApiKey(e.target.value)}
+            placeholder="API Key (sk-...)"
+            className="bg-slate-950 border border-slate-700 rounded p-2 font-mono"
+          />
         </div>
-        {models.length > 0 && <div className="flex flex-wrap gap-1">{models.map((m) => <button key={m} onClick={() => setModelId(m)} className="px-2 py-0.5 bg-slate-800 rounded font-mono text-blue-300">{m}</button>)}</div>}
-        <div className="flex gap-2 items-center">
-          <button onClick={() => onCall('probe')} className="px-3 py-1.5 bg-slate-800 rounded">测试连通</button>
-          <button onClick={() => onCall('models')} className="px-3 py-1.5 bg-slate-800 text-blue-300 rounded">拉取模型列表</button>
-          <button onClick={onSave} className="px-4 py-1.5 bg-blue-600 font-bold rounded">保存并激活</button>
+
+        {models.length > 0 && (
+          <div className="flex flex-wrap gap-1">
+            {models.map((m) => (
+              <button
+                key={m}
+                type="button"
+                onClick={() =>
+                  setModelId((prev) =>
+                    prev && prev !== 'auto' && !prev.split(',').includes(m) ? `${prev},${m}` : m
+                  )
+                }
+                className="px-2 py-0.5 bg-slate-800 hover:bg-slate-700 rounded font-mono text-blue-300"
+              >
+                + {m}
+              </button>
+            ))}
+          </div>
+        )}
+
+        <div className="flex flex-wrap gap-2 items-center">
+          <button
+            type="button"
+            onClick={() => onGatewayAction('probe')}
+            className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 rounded"
+          >
+            测试连通
+          </button>
+          <button
+            type="button"
+            onClick={() => onGatewayAction('models')}
+            className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-blue-300 rounded"
+          >
+            拉取模型列表
+          </button>
+          <button
+            type="button"
+            onClick={onSave}
+            className="px-4 py-1.5 bg-blue-600 hover:bg-blue-500 font-bold rounded"
+          >
+            保存并激活
+          </button>
           <span className="text-emerald-400">{msg}</span>
         </div>
+
+        {/* HelixHarness 3-State Circuit Breaker & MAB Dynamic Weights Telemetry */}
+        {harnessModels.length > 0 && (
+          <div className="bg-slate-950 border border-slate-800 rounded-lg p-3 space-y-2">
+            <div className="flex items-center justify-between text-[11px] text-slate-400">
+              <span className="flex items-center gap-1.5 font-semibold text-slate-300">
+                <Activity className="w-3.5 h-3.5 text-emerald-400" />
+                HelixHarness 三态熔断器 & Multi-Armed-Bandit (Decayed Beta-Bernoulli) 动态权重
+              </span>
+              <span className="font-mono">冷却窗口: 120s | 衰减因子 γ=0.95</span>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
+              {harnessModels.map((hm) => {
+                const stateBadge =
+                  hm.circuit_state === 'closed'
+                    ? '🟢 CLOSED'
+                    : hm.circuit_state === 'half_open'
+                    ? '🟡 HALF-OPEN'
+                    : `🔴 OPEN (${hm.cooldown_remaining_sec}s)`;
+                return (
+                  <div
+                    key={hm.model}
+                    className="bg-slate-900 border border-slate-800 rounded p-2 flex flex-col justify-between gap-1 font-mono text-[11px]"
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="font-bold text-slate-200 truncate">{hm.model}</span>
+                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-950 border border-slate-800">
+                        {stateBadge}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between text-slate-400 text-[10px]">
+                      <span>MAB 权重: <b className="text-emerald-300">{hm.weight_pct}%</b></span>
+                      <span>α={hm.alpha} / β={hm.beta}</span>
+                      <span>EMA: {hm.ema_latency_ms}ms</span>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
       </div>
 
+      {/* Section 2: 6 Authoritative Financial Task Modes & Beancount Tool Execution Bench */}
       <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-3">
-        <div className="font-bold text-sm">2. AI 投研与账本推演执行台</div>
-        <div className="flex gap-2">
-          <input value={prompt} onChange={(e) => setPrompt(e.target.value)} className="flex-1 bg-slate-950 border border-slate-700 rounded p-2" />
-          <button onClick={() => onCall('impact')} className="px-4 py-2 bg-emerald-600 font-bold rounded">立即执行</button>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="font-bold text-sm flex items-center gap-2">
+            <ShieldCheck className="w-4 h-4 text-emerald-400" />
+            2. 六大投研/财务任务模式与 Beancount 确定性工具链执行台
+          </div>
+          <span className="text-[11px] font-mono text-slate-400">
+            Confidence Gate 阈值: 0.85 | 借贷守恒门禁: Active
+          </span>
         </div>
-        {out && <div className="bg-slate-950 border border-slate-800 rounded p-3 whitespace-pre-wrap leading-relaxed">{out}</div>}
+
+        {/* 6 Task Mode Selector Buttons */}
+        <div className="grid grid-cols-2 md:grid-cols-3 gap-2">
+          {TASK_MODES.map((m) => {
+            const selected = m.id === activeMode;
+            const riskBadge =
+              m.risk === 'HIGH'
+                ? 'text-rose-300 border-rose-800 bg-rose-950/60'
+                : m.risk === 'MEDIUM'
+                ? 'text-amber-300 border-amber-800 bg-amber-950/60'
+                : 'text-emerald-300 border-emerald-800 bg-emerald-950/60';
+            return (
+              <button
+                key={m.id}
+                type="button"
+                onClick={() => {
+                  setActiveMode(m.id);
+                  setPrompt(m.defaultPrompt);
+                }}
+                className={`p-2.5 rounded-lg border text-left transition flex flex-col justify-between gap-1.5 ${
+                  selected
+                    ? 'bg-blue-950/50 border-blue-500 text-slate-100'
+                    : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-1">
+                  <span className="font-bold text-xs">{m.label}</span>
+                  <span className={`text-[10px] font-mono px-1.5 py-0.5 rounded border ${riskBadge}`}>
+                    {m.risk}
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-1">
+                  {m.tools.map((t) => (
+                    <span
+                      key={t}
+                      className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-900 text-slate-300 border border-slate-800"
+                    >
+                      {t}
+                    </span>
+                  ))}
+                </div>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Prompt Input & Execute Button */}
+        <div className="flex gap-2">
+          <input
+            value={prompt}
+            onChange={(e) => setPrompt(e.target.value)}
+            placeholder={`[${currentModeMeta.label}] 输入投研或记账指令...`}
+            className="flex-1 bg-slate-950 border border-slate-700 rounded p-2.5 text-xs text-slate-100"
+          />
+          <button
+            type="button"
+            disabled={busy}
+            onClick={onRunTask}
+            className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 font-bold rounded flex items-center gap-1.5 shrink-0"
+          >
+            <Play className="w-3.5 h-3.5" /> 立即执行
+          </button>
+        </div>
+
+        {/* Deterministic Beancount Tool Execution Timeline */}
+        {toolSteps.length > 0 && (
+          <div className="bg-slate-950 border border-slate-800 rounded-lg p-3 space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] font-bold text-slate-300 flex items-center gap-1.5">
+                <Terminal className="w-3.5 h-3.5 text-blue-400" />
+                确定性工具调用时间线 ({activeMode} 模式白名单校验通过)
+              </span>
+              {approvalRequired ? (
+                <span className="text-[11px] text-amber-300 flex items-center gap-1">
+                  <AlertTriangle className="w-3.5 h-3.5" /> 已触发 HITL 人工审批门禁
+                </span>
+              ) : (
+                <span className="text-[11px] text-emerald-400 flex items-center gap-1">
+                  <CheckCircle2 className="w-3.5 h-3.5" /> 借贷守恒与权限门禁通过
+                </span>
+              )}
+            </div>
+            <div className="space-y-1.5">
+              {toolSteps.map((step) => (
+                <div
+                  key={step.step_number}
+                  className="bg-slate-900/90 border border-slate-800 rounded p-2 flex flex-col gap-0.5 font-mono text-[11px]"
+                >
+                  <div className="flex items-center justify-between text-slate-300">
+                    <span>
+                      <b>#{step.step_number}</b> <span className="text-blue-300">{step.tool_name}</span>{' '}
+                      <span className="text-slate-500">({step.call_signature})</span>
+                    </span>
+                    <span className="text-emerald-400">
+                      {step.status} · {step.duration_ms}ms
+                    </span>
+                  </div>
+                  <div className="text-slate-400 text-[11px]">{step.finding}</div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* LLM Output Box */}
+        {out && (
+          <div className="bg-slate-950 border border-slate-800 rounded-lg p-3.5 whitespace-pre-wrap leading-relaxed text-xs text-slate-200">
+            {out}
+          </div>
+        )}
       </div>
     </div>
   );

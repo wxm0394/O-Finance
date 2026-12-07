@@ -31,7 +31,7 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-@pytest_asyncio.fixture(scope="module")
+@pytest_asyncio.fixture(scope="function")
 async def pg_engine():
     """Create async engine for PostgreSQL integration testing."""
     url = TEST_DB_URL

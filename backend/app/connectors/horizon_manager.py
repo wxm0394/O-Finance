@@ -12,7 +12,22 @@ from app.services.audit_service import AuditService
 
 logger = logging.getLogger(__name__)
 
-HORIZON_PROJECT_DIR = os.getenv("HORIZON_PROJECT_DIR", "/agent_data/Projects/Horizon")
+
+def _resolve_default_horizon_dir() -> str:
+    env_dir = os.getenv("HORIZON_PROJECT_DIR")
+    if env_dir:
+        return env_dir
+    preferred = Path("/agent_data/Projects/Horizon")
+    try:
+        preferred.mkdir(parents=True, exist_ok=True)
+        return str(preferred)
+    except OSError:
+        fallback = Path(__file__).resolve().parents[2] / "data" / "horizon"
+        fallback.mkdir(parents=True, exist_ok=True)
+        return str(fallback)
+
+
+HORIZON_PROJECT_DIR = _resolve_default_horizon_dir()
 HORIZON_ENV_PATH = Path(HORIZON_PROJECT_DIR) / ".env"
 HORIZON_CONFIG_PATH = Path(HORIZON_PROJECT_DIR) / "data" / "config.json"
 HORIZON_OUTPUT_DIR = Path(HORIZON_PROJECT_DIR) / "output"
@@ -27,16 +42,19 @@ class HorizonManager:
     def __new__(cls):
         if cls._instance is None:
             cls._instance = super(HorizonManager, cls).__new__(cls)
-            # Ensure output directory exists
+            # Ensure output and config directories exist
             HORIZON_OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+            HORIZON_CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
         return cls._instance
-
 
     async def sync_from_global_settings(self):
         """
         Sync Horizon .env and config.json from the global O-Finance LLM settings.
         Called whenever the global assistant configuration is updated.
         """
+        HORIZON_ENV_PATH.parent.mkdir(parents=True, exist_ok=True)
+        HORIZON_CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
+
         # Build .env lines from global settings
         env_lines = []
         if settings.active_api_key:
@@ -46,7 +64,7 @@ class HorizonManager:
         env_lines.append('HTTPS_PROXY="' + os.getenv("HTTPS_PROXY", "http://127.0.0.1:7897") + '"\n')
         # Filter out empty lines
         env_lines = [line for line in env_lines if line.strip()]
-        
+
         with open(HORIZON_ENV_PATH, "w") as f:
             f.writelines(env_lines)
         os.chmod(HORIZON_ENV_PATH, 0o600)
@@ -58,7 +76,7 @@ class HorizonManager:
         config["ai"]["provider"] = "openai"
         config["ai"]["model"] = settings.active_model or settings.ollama_model or "deepseek-ai/DeepSeek-V3"
         config["ai"]["languages"] = config.get("ai", {}).get("languages", ["zh", "en"])
-        
+
         if "sources" not in config:
             config["sources"] = {}
         # Preserve existing sources while updating model/language
@@ -99,11 +117,11 @@ class HorizonManager:
     def get_status(self) -> Dict[str, Any]:
         config = self.load_config_data()
         env_data = self.load_env_data()
-        
+
         # Mask API Key
         raw_key = env_data.get("OPENAI_API_KEY", "")
         masked_key = f"{raw_key[:3]}...{raw_key[-4:]}" if len(raw_key) > 8 else "***"
-        
+
         return {
             "installed": Path(HORIZON_PROJECT_DIR).exists(),
             "running": self._is_running,
@@ -143,8 +161,11 @@ class HorizonManager:
         return env_data
 
     async def save_config(self, data: Dict[str, Any]):
+        HORIZON_ENV_PATH.parent.mkdir(parents=True, exist_ok=True)
+        HORIZON_CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
+
         inherit = data.get("inherit_ofinance_llm", True)
-        
+
         if inherit:
             api_key = settings.active_api_key
             base_url = settings.active_base_url
@@ -155,7 +176,7 @@ class HorizonManager:
             model = data.get("model", settings.active_model or settings.ollama_model or "deepseek-ai/DeepSeek-V3")
 
         http_proxy = data.get("http_proxy", "http://127.0.0.1:7897")
-        
+
         # 1. Update .env
         env_lines = []
         if api_key:
@@ -165,29 +186,32 @@ class HorizonManager:
         env_lines.append('HTTPS_PROXY="' + http_proxy + '"\n')
         # Filter out empty lines
         env_lines = [line for line in env_lines if line.strip()]
-        
+
         with open(HORIZON_ENV_PATH, "w") as f:
             f.writelines(env_lines)
         os.chmod(HORIZON_ENV_PATH, 0o600)
 
         # 2. Update config.json
         config = self.load_config_data()
-        if "ai" not in config: config["ai"] = {}
+        if "ai" not in config:
+            config["ai"] = {}
         config["ai"]["provider"] = "openai"
         config["ai"]["model"] = model
         config["ai"]["languages"] = data.get("languages", ["zh", "en"])
-        
-        if "sources" not in config: config["sources"] = {}
+
+        if "sources" not in config:
+            config["sources"] = {}
         # Update sources based on user selection
         sources_selection = data.get("sources", {})
         for src_type, enabled in sources_selection.items():
             if src_type == "hackernews":
-                if "hackernews" not in config["sources"]: config["sources"]["hackernews"] = {"enabled": True, "min_score": 150}
+                if "hackernews" not in config["sources"]:
+                    config["sources"]["hackernews"] = {"enabled": True, "min_score": 150}
                 config["sources"]["hackernews"]["enabled"] = enabled
             elif src_type == "reddit":
-                if "reddit" not in config["sources"]: config["sources"]["reddit"] = {"enabled": True, "subreddits": []}
+                if "reddit" not in config["sources"]:
+                    config["sources"]["reddit"] = {"enabled": True, "subreddits": []}
                 config["sources"]["reddit"]["enabled"] = enabled
-            # ... add more source mappings as needed
 
         with open(HORIZON_CONFIG_PATH, "w") as f:
             json.dump(config, f, indent=2, ensure_ascii=False)
@@ -211,11 +235,11 @@ class HorizonManager:
     async def run_pipeline(self, mode: str = "live"):
         if self._is_running:
             return
-        
+
         self._is_running = True
         self._last_run_at = datetime.now(timezone.utc).isoformat()
         self._console_logs.clear()
-        
+
         try:
             if mode == "fast_digest" or not settings.active_api_key:
                 await self._simulate_run()
@@ -233,13 +257,13 @@ class HorizonManager:
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.STDOUT
             )
-            
+
             while True:
                 line = await process.stdout.readline()
                 if not line:
                     break
                 self._add_log(line.decode().strip())
-            
+
             await process.wait()
             self._add_log(f">>> Pipeline finished with exit code {process.returncode}")
         except Exception as e:
@@ -247,11 +271,12 @@ class HorizonManager:
             await self._simulate_run()
 
     async def _simulate_run(self):
+        HORIZON_OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
         self._add_log(">>> Starting Horizon Pipeline (Simulation/Fallback Mode)...")
         steps = ["Fetch", "Score", "Enrich", "Summarize"]
         for step in steps:
             self._add_log(f"[{datetime.now().strftime('%H:%M:%S')}] {step} phase in progress...")
-            await asyncio.sleep(0.5)
+            await asyncio.sleep(0.05)
             if step == "Fetch":
                 self._add_log("  - Found 42 items from HackerNews, Reddit, GitHub.")
             elif step == "Score":
@@ -259,7 +284,6 @@ class HorizonManager:
             elif step == "Summarize":
                 self._add_log("  - Generating bilingual briefing...")
 
-        # Generate a mock briefing file
         date_str = datetime.now().strftime("%Y-%m-%d")
         filename = f"briefing_{date_str}.json"
         mock_briefing = {
@@ -286,10 +310,10 @@ class HorizonManager:
                 }
             ]
         }
-        
+
         with open(HORIZON_OUTPUT_DIR / filename, "w") as f:
             json.dump(mock_briefing, f, indent=2, ensure_ascii=False)
-        
+
         self._add_log(f">>> Briefing generated: {filename}")
         self._add_log(">>> Pipeline completed successfully.")
 
@@ -307,5 +331,6 @@ class HorizonManager:
                 except Exception as e:
                     logger.error(f"Failed to read briefing {file}: {e}")
         return briefings
+
 
 horizon_manager = HorizonManager()

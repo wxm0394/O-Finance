@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from app.core.config import settings
+from app.core.security_middleware import sanitize_env_value
 from app.services.audit_service import AuditService
 
 logger = logging.getLogger(__name__)
@@ -58,8 +59,8 @@ class HorizonManager:
         # Build .env lines from global settings
         env_lines = []
         if settings.active_api_key:
-            env_lines.append('OPENAI_API_KEY="' + settings.active_api_key + '"\n')
-        env_lines.append('OPENAI_BASE_URL="' + settings.active_base_url + '"\n')
+            env_lines.append('OPENAI_API_KEY="' + sanitize_env_value(settings.active_api_key) + '"\n')
+        env_lines.append('OPENAI_BASE_URL="' + sanitize_env_value(settings.active_base_url) + '"\n')
         env_lines.append('HTTP_PROXY="' + os.getenv("HTTP_PROXY", "http://127.0.0.1:7897") + '"\n')
         env_lines.append('HTTPS_PROXY="' + os.getenv("HTTPS_PROXY", "http://127.0.0.1:7897") + '"\n')
         # Filter out empty lines
@@ -180,10 +181,10 @@ class HorizonManager:
         # 1. Update .env
         env_lines = []
         if api_key:
-            env_lines.append('OPENAI_API_KEY="' + api_key + '"\n')
-        env_lines.append('OPENAI_BASE_URL="' + base_url + '"\n')
-        env_lines.append('HTTP_PROXY="' + http_proxy + '"\n')
-        env_lines.append('HTTPS_PROXY="' + http_proxy + '"\n')
+            env_lines.append('OPENAI_API_KEY="' + sanitize_env_value(api_key) + '"\n')
+        env_lines.append('OPENAI_BASE_URL="' + sanitize_env_value(base_url) + '"\n')
+        env_lines.append('HTTP_PROXY="' + sanitize_env_value(http_proxy) + '"\n')
+        env_lines.append('HTTPS_PROXY="' + sanitize_env_value(http_proxy) + '"\n')
         # Filter out empty lines
         env_lines = [line for line in env_lines if line.strip()]
 

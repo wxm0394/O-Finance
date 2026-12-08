@@ -14,6 +14,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
 
 from app.core.config import settings
+from app.core.security_middleware import SecurityHardeningMiddleware
 from app.core.database import get_engine
 from app.api.v1.router import api_v1_router
 from app.schemas.health import HealthCheckDto
@@ -65,10 +66,13 @@ app = FastAPI(
         "and Beancount plain-text double-entry integration."
     ),
     lifespan=lifespan,
-    docs_url="/docs",
-    redoc_url="/redoc",
+    docs_url=None if settings.app_env == "production" else "/docs",
+    redoc_url=None if settings.app_env == "production" else "/redoc",
 )
 
+
+# Defensive Security Hardening (optional private-cloud auth + security headers)
+app.add_middleware(SecurityHardeningMiddleware)
 
 # CORS configuration
 app.add_middleware(

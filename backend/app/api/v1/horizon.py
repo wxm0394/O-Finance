@@ -2,6 +2,7 @@
 Horizon Daily Tech & Finance Briefing API Router (/api/v1/horizon/*)
 """
 
+import os
 import time
 from pathlib import Path
 from typing import Dict, Any, Optional, List
@@ -11,6 +12,7 @@ from pydantic import BaseModel, Field
 
 from app.connectors.horizon_manager import horizon_manager
 from app.core.config import settings
+from app.core.security_middleware import validate_outbound_llm_url, SecurityPolicyError
 from app.core.helix_harness import (
     select_healthy_models,
     mark_model_failure,
@@ -99,6 +101,16 @@ async def execute_live_llm_action(req: LiveLLMActionRequest) -> Dict[str, Any]:
         return {
             "ok": False,
             "error": "请先在 AI 网关管理中填写并保存 Base URL",
+            "harness_health": get_harness_health_snapshot(model_spec),
+        }
+
+    allow_private = os.getenv("ALLOW_PRIVATE_LLM_ENDPOINTS", "false").lower() in ("1", "true", "yes")
+    try:
+        base_url = validate_outbound_llm_url(base_url, allow_private=allow_private)
+    except SecurityPolicyError as sec_err:
+        return {
+            "ok": False,
+            "error": str(sec_err),
             "harness_health": get_harness_health_snapshot(model_spec),
         }
 

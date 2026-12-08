@@ -12,6 +12,7 @@ import uuid
 import pathlib
 from datetime import datetime, timedelta
 from typing import Dict, Any, List, Optional
+from app.core.security_middleware import validate_ticker_symbols
 
 try:
     import duckdb
@@ -161,14 +162,17 @@ def load_ohlcv_data(
             conn = duckdb.connect(database=":memory:")
             parquet_files = list(p_path.glob("*.parquet"))
             if parquet_files:
-                query = """
+                safe_symbols = validate_ticker_symbols(symbols)
+                placeholders = ", ".join("?" for _ in safe_symbols)
+                query = f"""
                 SELECT symbol, date, open, high, low, close, volume
                 FROM read_parquet(?)
-                WHERE symbol IN ({}) AND date >= ? AND date <= ?
+                WHERE symbol IN ({placeholders}) AND date >= ? AND date <= ?
                 ORDER BY symbol, date ASC
-                """.format(", ".join(f"'{s}'" for s in symbols))
+                """
 
-                df = conn.execute(query, [str(p_path / "*.parquet"), start_date, end_date]).df()
+                params_list = [str(p_path / "*.parquet"), *safe_symbols, start_date, end_date]
+                df = conn.execute(query, params_list).df()
                 conn.close()
 
                 if not df.empty:

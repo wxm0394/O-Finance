@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { useOFinance } from '../../app/providers/OFinanceContext';
+import { useOFinanceData } from '../../app/providers/OFinanceContext';
 import { useI18n } from '../../i18n';
 import { ShieldCheck, Lock, FileSpreadsheet } from 'lucide-react';
 
@@ -15,7 +15,7 @@ const CATEGORIES = [
 ] as const;
 
 export const AuditSecurityPage: React.FC = () => {
-  const { auditLogs } = useOFinance();
+  const { auditLogs } = useOFinanceData();
   const { t, l } = useI18n();
   const [categoryFilter, setCategoryFilter] = useState<string>('ALL');
 

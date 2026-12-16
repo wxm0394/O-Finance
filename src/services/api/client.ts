@@ -111,12 +111,19 @@ export class ApiClient {
     }
 
     const fullUrl = resolveEndpointUrl(this.baseUrl, endpoint);
+    const desktopToken = typeof window !== 'undefined' ? (window as any).ofinanceDesktop?.getApiToken?.() : null;
+    const storedToken =
+      typeof window !== 'undefined' && window.localStorage
+        ? window.localStorage.getItem('ofinance_api_token')
+        : null;
+    const apiToken = desktopToken || storedToken || env.VITE_OFINANCE_API_TOKEN || null;
 
     const res = await fetch(fullUrl, {
       ...options,
       headers: {
         'Content-Type': 'application/json',
         'X-OFinance-Client': apiClientConfig.clientVersion,
+        ...(apiToken ? { Authorization: `Bearer ${apiToken}` } : {}),
         ...(options?.headers || {}),
       },
     });

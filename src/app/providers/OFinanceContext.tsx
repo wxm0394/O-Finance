@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, useMemo } from 'react';
+import React, { createContext, useContext, useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import {
   CurrencyCode,
   FinancialAccount,
@@ -132,7 +132,20 @@ interface OFinanceContextValue {
   appendAuditLog: (entry: Omit<AuditLogEntry, 'id' | 'timestamp' | 'verificationHash'>) => void;
 }
 
-const OFinanceContext = createContext<OFinanceContextValue | undefined>(undefined);
+export interface OFinanceUIContextValue {
+  globalSearchQuery: string;
+  setGlobalSearchQuery: (q: string) => void;
+  toastMessage: { text: string; type: 'info' | 'success' | 'warning' } | null;
+  showToast: (text: string, type?: 'info' | 'success' | 'warning') => void;
+  dismissToast: () => void;
+  privacyMode: boolean;
+  togglePrivacyMode: () => void;
+}
+
+export type OFinanceDataContextValue = Omit<OFinanceContextValue, 'globalSearchQuery' | 'setGlobalSearchQuery' | 'toastMessage'>;
+
+const OFinanceDataContext = createContext<OFinanceDataContextValue | undefined>(undefined);
+const OFinanceUIContext = createContext<OFinanceUIContextValue | undefined>(undefined);
 
 const DEFAULT_SETTINGS: SystemSettingsState = {
   defaultCurrency: 'USD',
@@ -165,6 +178,14 @@ export const OFinanceProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const [baseCurrency, setBaseCurrencyState] = useState<CurrencyCode>(settings.defaultCurrency);
   const [globalSearchQuery, setGlobalSearchQuery] = useState('');
   const [toastMessage, setToastMessage] = useState<{ text: string; type: 'info' | 'success' | 'warning' } | null>(null);
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [privacyMode, setPrivacyMode] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('ofinance_privacy_mode') === 'true';
+    } catch {
+      return false;
+    }
+  });
 
   const [accounts, setAccounts] = useState<FinancialAccount[]>(INITIAL_ACCOUNTS);
   const [connectors, setConnectors] = useState<ConnectorConfig[]>(INITIAL_CONNECTORS);
@@ -216,26 +237,59 @@ export const OFinanceProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     }
   }, [settings.theme]);
 
-  const showToast = (text: string, type: 'info' | 'success' | 'warning' = 'info') => {
-    setToastMessage({ text, type });
-    setTimeout(() => {
-      setToastMessage((prev) => (prev?.text === text ? null : prev));
-    }, 3800);
-  };
+  // Apply Privacy blur class on <html>
+  useEffect(() => {
+    const root = document.documentElement;
+    if (privacyMode) {
+      root.classList.add('privacy-blur');
+    } else {
+      root.classList.remove('privacy-blur');
+    }
+    try {
+      localStorage.setItem('ofinance_privacy_mode', String(privacyMode));
+    } catch {
+      // ignore
+    }
+  }, [privacyMode]);
 
-  const appendAuditLog = (entry: Omit<AuditLogEntry, 'id' | 'timestamp' | 'verificationHash'>) => {
+  const dismissToast = useCallback(() => {
+    if (toastTimerRef.current) {
+      clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = null;
+    }
+    setToastMessage(null);
+  }, []);
+
+  const showToast = useCallback((text: string, type: 'info' | 'success' | 'warning' = 'info') => {
+    if (toastTimerRef.current) {
+      clearTimeout(toastTimerRef.current);
+    }
+    setToastMessage({ text, type });
+    toastTimerRef.current = setTimeout(() => {
+      setToastMessage((prev) => (prev?.text === text ? null : prev));
+      toastTimerRef.current = null;
+    }, 3800);
+  }, []);
+
+  const togglePrivacyMode = useCallback(() => {
+    setPrivacyMode((prev) => !prev);
+  }, []);
+
+  const appendAuditLog = useCallback((entry: Omit<AuditLogEntry, 'id' | 'timestamp' | 'verificationHash'>) => {
     const nowStr = new Date().toISOString().replace('T', ' ').slice(0, 19) + ' UTC';
     const randomHex = Math.floor(Math.random() * 0xffffff).toString(16).padStart(6, '0');
-    const newEntry: AuditLogEntry = {
-      ...entry,
-      id: `AUD-${1021 + auditLogs.length}`,
-      timestamp: nowStr,
-      verificationHash: `sha256:${randomHex}...demo`,
-    };
-    setAuditLogs((prev) => [newEntry, ...prev]);
-  };
+    setAuditLogs((prev) => [
+      {
+        ...entry,
+        id: `AUD-${1021 + prev.length}`,
+        timestamp: nowStr,
+        verificationHash: `sha256:${randomHex}...demo`,
+      },
+      ...prev,
+    ]);
+  }, []);
 
-  const setBaseCurrency = (c: CurrencyCode) => {
+  const setBaseCurrency = useCallback((c: CurrencyCode) => {
     setBaseCurrencyState(c);
     setSettings((prev) => {
       const next = { ...prev, defaultCurrency: c };
@@ -247,9 +301,9 @@ export const OFinanceProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       return next;
     });
     showToast(`Display Base Currency switched to ${c} (Deterministic Simulated FX applied)`, 'info');
-  };
+  }, [showToast]);
 
-  const updateSettings = (partial: Partial<SystemSettingsState>) => {
+  const updateSettings = useCallback((partial: Partial<SystemSettingsState>) => {
     setSettings((prev) => {
       const next = { ...prev, ...partial };
       if (partial.defaultCurrency) {
@@ -277,7 +331,7 @@ export const OFinanceProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       details: 'Saved to local browser storage (VITE_DEMO_MODE=true). Zero API keys stored.',
     });
     showToast('System settings saved to local Demo state.', 'success');
-  };
+  }, [appendAuditLog, showToast]);
 
   const wealthSummary = useMemo(
     () => calculateWealthSummary(accounts, holdings, baseCurrency),
@@ -704,69 +758,189 @@ export const OFinanceProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     showToast(`Beancount entry ${entryId} rejected (Simulated)`, 'warning');
   };
 
+  const actionsRef = useRef({
+    triggerSimulatedSync,
+    retryFailedSync,
+    toggleConnectorState,
+    updateUnifiedModelConfig,
+    applyModelPreset,
+    toggleToolPermission,
+    runSimulatedBacktest,
+    sendPlaygroundPrompt,
+    decideApprovalTask,
+    approveJournalDraft,
+    rejectJournalDraft,
+  });
+  actionsRef.current = {
+    triggerSimulatedSync,
+    retryFailedSync,
+    toggleConnectorState,
+    updateUnifiedModelConfig,
+    applyModelPreset,
+    toggleToolPermission,
+    runSimulatedBacktest,
+    sendPlaygroundPrompt,
+    decideApprovalTask,
+    approveJournalDraft,
+    rejectJournalDraft,
+  };
+
+  const stableTriggerSimulatedSync = useCallback((inst?: string) => actionsRef.current.triggerSimulatedSync(inst), []);
+  const stableRetryFailedSync = useCallback((id: string) => actionsRef.current.retryFailedSync(id), []);
+  const stableToggleConnectorState = useCallback((id: string) => actionsRef.current.toggleConnectorState(id), []);
+  const stableUpdateUnifiedModelConfig = useCallback((p: Partial<UnifiedModelConfig>) => actionsRef.current.updateUnifiedModelConfig(p), []);
+  const stableApplyModelPreset = useCallback((id: string) => actionsRef.current.applyModelPreset(id), []);
+  const stableToggleToolPermission = useCallback((id: string) => actionsRef.current.toggleToolPermission(id), []);
+  const stableRunSimulatedBacktest = useCallback(
+    (params: Parameters<typeof runSimulatedBacktest>[0]) => actionsRef.current.runSimulatedBacktest(params),
+    []
+  );
+  const stableSendPlaygroundPrompt = useCallback(
+    (promptText: string, modeOverride?: AssistantTaskMode) => actionsRef.current.sendPlaygroundPrompt(promptText, modeOverride),
+    []
+  );
+  const stableDecideApprovalTask = useCallback(
+    (taskId: string, decision: 'Approved' | 'Rejected', editedPayload?: string) =>
+      actionsRef.current.decideApprovalTask(taskId, decision, editedPayload),
+    []
+  );
+  const stableApproveJournalDraft = useCallback((id: string) => actionsRef.current.approveJournalDraft(id), []);
+  const stableRejectJournalDraft = useCallback((id: string) => actionsRef.current.rejectJournalDraft(id), []);
+
+  const uiValue = useMemo<OFinanceUIContextValue>(
+    () => ({
+      globalSearchQuery,
+      setGlobalSearchQuery,
+      toastMessage,
+      showToast,
+      dismissToast,
+      privacyMode,
+      togglePrivacyMode,
+    }),
+    [globalSearchQuery, toastMessage, showToast, dismissToast, privacyMode, togglePrivacyMode]
+  );
+
+  const dataValue = useMemo<OFinanceDataContextValue>(
+    () => ({
+      baseCurrency,
+      setBaseCurrency,
+      settings,
+      updateSettings,
+      showToast,
+      accounts,
+      connectors,
+      holdings,
+      transactions,
+      journalEntries,
+      wealthSummary,
+      netWorthHistory: NET_WORTH_HISTORY_12M,
+      cashFlowHistory: CASH_FLOW_12M,
+      watchlist,
+      researchReports,
+      economicCalendar,
+      strategies,
+      backtests,
+      runSimulatedBacktest: stableRunSimulatedBacktest,
+      assistantStatus,
+      taskModeProfiles: TASK_MODE_PROFILES,
+      selectedTaskMode,
+      setSelectedTaskMode,
+      unifiedModelConfig,
+      modelPresets: MODEL_PROVIDER_PRESETS,
+      updateUnifiedModelConfig: stableUpdateUnifiedModelConfig,
+      applyModelPreset: stableApplyModelPreset,
+      toolPermissions,
+      assistantTaskLogs,
+      playgroundMessages,
+      isAssistantRunning,
+      approvalTasks,
+      auditLogs,
+      isSyncing,
+      lastGlobalSync,
+      syncHistory,
+      failedSyncQueue,
+      triggerSimulatedSync: stableTriggerSimulatedSync,
+      retryFailedSync: stableRetryFailedSync,
+      toggleConnectorState: stableToggleConnectorState,
+      toggleToolPermission: stableToggleToolPermission,
+      sendPlaygroundPrompt: stableSendPlaygroundPrompt,
+      decideApprovalTask: stableDecideApprovalTask,
+      approveJournalDraft: stableApproveJournalDraft,
+      rejectJournalDraft: stableRejectJournalDraft,
+      appendAuditLog,
+    }),
+    [
+      baseCurrency,
+      setBaseCurrency,
+      settings,
+      updateSettings,
+      showToast,
+      accounts,
+      connectors,
+      holdings,
+      transactions,
+      journalEntries,
+      wealthSummary,
+      watchlist,
+      researchReports,
+      economicCalendar,
+      strategies,
+      backtests,
+      stableRunSimulatedBacktest,
+      assistantStatus,
+      selectedTaskMode,
+      unifiedModelConfig,
+      stableUpdateUnifiedModelConfig,
+      stableApplyModelPreset,
+      toolPermissions,
+      assistantTaskLogs,
+      playgroundMessages,
+      isAssistantRunning,
+      approvalTasks,
+      auditLogs,
+      isSyncing,
+      lastGlobalSync,
+      syncHistory,
+      failedSyncQueue,
+      stableTriggerSimulatedSync,
+      stableRetryFailedSync,
+      stableToggleConnectorState,
+      stableToggleToolPermission,
+      stableSendPlaygroundPrompt,
+      stableDecideApprovalTask,
+      stableApproveJournalDraft,
+      stableRejectJournalDraft,
+      appendAuditLog,
+    ]
+  );
+
   return (
-    <OFinanceContext.Provider
-      value={{
-        baseCurrency,
-        setBaseCurrency,
-        settings,
-        updateSettings,
-        globalSearchQuery,
-        setGlobalSearchQuery,
-        toastMessage,
-        showToast,
-        accounts,
-        connectors,
-        holdings,
-        transactions,
-        journalEntries,
-        wealthSummary,
-        netWorthHistory: NET_WORTH_HISTORY_12M,
-        cashFlowHistory: CASH_FLOW_12M,
-        watchlist,
-        researchReports,
-        economicCalendar,
-        strategies,
-        backtests,
-        runSimulatedBacktest,
-        assistantStatus,
-        taskModeProfiles: TASK_MODE_PROFILES,
-        selectedTaskMode,
-        setSelectedTaskMode,
-        unifiedModelConfig,
-        modelPresets: MODEL_PROVIDER_PRESETS,
-        updateUnifiedModelConfig,
-        applyModelPreset,
-        toolPermissions,
-        assistantTaskLogs,
-        playgroundMessages,
-        isAssistantRunning,
-        approvalTasks,
-        auditLogs,
-        isSyncing,
-        lastGlobalSync,
-        syncHistory,
-        failedSyncQueue,
-        triggerSimulatedSync,
-        retryFailedSync,
-        toggleConnectorState,
-        toggleToolPermission,
-        sendPlaygroundPrompt,
-        decideApprovalTask,
-        approveJournalDraft,
-        rejectJournalDraft,
-        appendAuditLog,
-      }}
-    >
-      {children}
-    </OFinanceContext.Provider>
+    <OFinanceDataContext.Provider value={dataValue}>
+      <OFinanceUIContext.Provider value={uiValue}>
+        {children}
+      </OFinanceUIContext.Provider>
+    </OFinanceDataContext.Provider>
   );
 };
 
-export function useOFinance(): OFinanceContextValue {
-  const ctx = useContext(OFinanceContext);
+export function useOFinanceData(): OFinanceDataContextValue {
+  const ctx = useContext(OFinanceDataContext);
   if (!ctx) {
-    throw new Error('useOFinance must be used within an OFinanceProvider');
+    throw new Error('useOFinanceData must be used within an OFinanceProvider');
   }
   return ctx;
+}
+
+export function useOFinanceUI(): OFinanceUIContextValue {
+  const ctx = useContext(OFinanceUIContext);
+  if (!ctx) {
+    throw new Error('useOFinanceUI must be used within an OFinanceProvider');
+  }
+  return ctx;
+}
+
+export function useOFinance(): OFinanceContextValue {
+  const data = useOFinanceData();
+  const ui = useOFinanceUI();
+  return useMemo(() => ({ ...data, ...ui }), [data, ui]);
 }

@@ -11,6 +11,7 @@ Manages assistant configuration, status telemetry, and run requests.
 import json
 import os
 import sys
+import threading
 import uuid
 import asyncio
 from datetime import datetime, timezone
@@ -19,6 +20,12 @@ from typing import Optional
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
+from app.core.http_client import managed_http_client
+from app.core.security import (
+    SecurityPolicyException,
+    is_same_origin_base_url,
+    validate_outbound_url,
+)
 from app.connectors.horizon_manager import horizon_manager
 from app.schemas.assistant import (
     AssistantStatusDto,
@@ -33,8 +40,56 @@ from app.services.audit_service import AuditService
 from app.services.approval_service import ApprovalService
 
 
+DAILY_USAGE_FILE_PATH = Path(__file__).resolve().parents[2] / ".ofinance_daily_usage.json"
+
+
 class AssistantService:
     """Service layer managing the single OFinanceAssistant instance."""
+
+    _usage_lock = threading.Lock()
+    _usage_date_utc: Optional[str] = None
+
+    @classmethod
+    def _current_utc_date(cls) -> str:
+        return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+    @classmethod
+    def _load_or_rollover_usage(cls) -> tuple[float, int]:
+        today = cls._current_utc_date()
+        with cls._usage_lock:
+            if cls._usage_date_utc != today:
+                cls._usage_date_utc = today
+                cls._daily_spend_usd_accumulated = 0.0
+                cls._daily_tokens_used = 0
+                if "pytest" not in sys.modules and DAILY_USAGE_FILE_PATH.exists():
+                    try:
+                        data = json.loads(DAILY_USAGE_FILE_PATH.read_text(encoding="utf-8"))
+                        if data.get("date_utc") == today:
+                            cls._daily_spend_usd_accumulated = float(data.get("spend_usd", 0.0))
+                            cls._daily_tokens_used = int(data.get("tokens_used", 0))
+                    except Exception:
+                        pass
+            return (
+                float(getattr(cls, "_daily_spend_usd_accumulated", 0.0)),
+                int(getattr(cls, "_daily_tokens_used", 0)),
+            )
+
+    @classmethod
+    def _persist_usage(cls) -> None:
+        if "pytest" in sys.modules:
+            return
+        try:
+            payload = {
+                "date_utc": cls._usage_date_utc or cls._current_utc_date(),
+                "spend_usd": float(getattr(cls, "_daily_spend_usd_accumulated", 0.0)),
+                "tokens_used": int(getattr(cls, "_daily_tokens_used", 0)),
+            }
+            tmp_path = DAILY_USAGE_FILE_PATH.with_suffix(".json.tmp")
+            tmp_path.write_text(json.dumps(payload), encoding="utf-8")
+            os.chmod(tmp_path, 0o600)
+            os.replace(tmp_path, DAILY_USAGE_FILE_PATH)
+        except Exception:
+            pass
 
     @classmethod
     def get_status(cls) -> AssistantStatusDto:
@@ -72,29 +127,46 @@ class AssistantService:
 
     @classmethod
     def _get_daily_spend_usd(cls) -> float:
-        """Retrieve the accumulated USD spend for today from the budget tracker."""
-        # In production this would read from a persistent store; for now use config cap
-        return min(
-            float(getattr(cls, "_daily_spend_usd_accumulated", 0.0)),
-            float(settings.assistant_daily_budget_usd),
-        )
+        """Retrieve the accumulated USD spend for today (UTC) from persistent budget tracker."""
+        spend, _ = cls._load_or_rollover_usage()
+        return min(spend, float(settings.assistant_daily_budget_usd))
 
     @classmethod
     def _increment_spend_usd(cls, amount_usd: float) -> None:
-        """Add `amount_usd` to the in-memory daily spend accumulator."""
-        cls._daily_spend_usd_accumulated = (
-            getattr(cls, "_daily_spend_usd_accumulated", 0.0) + amount_usd
-        )
+        """Add `amount_usd` to the persistent daily spend accumulator."""
+        cls._load_or_rollover_usage()
+        with cls._usage_lock:
+            cls._daily_spend_usd_accumulated = (
+                float(getattr(cls, "_daily_spend_usd_accumulated", 0.0)) + float(amount_usd)
+            )
+            cls._persist_usage()
 
     @classmethod
     def _get_daily_tokens(cls) -> int:
-        """Retrieve the accumulated token count for today."""
-        return getattr(cls, "_daily_tokens_used", 0)
+        """Retrieve the accumulated token count for today (UTC)."""
+        _, tokens = cls._load_or_rollover_usage()
+        return tokens
 
     @classmethod
     def _increment_tokens(cls, count: int) -> None:
-        """Add `count` tokens to the in-memory daily accumulator."""
-        cls._daily_tokens_used = getattr(cls, "_daily_tokens_used", 0) + count
+        """Add `count` tokens to the persistent daily accumulator."""
+        cls._load_or_rollover_usage()
+        with cls._usage_lock:
+            cls._daily_tokens_used = int(getattr(cls, "_daily_tokens_used", 0)) + int(count)
+            cls._persist_usage()
+
+    @classmethod
+    def is_daily_budget_exceeded(cls) -> bool:
+        """Returns True when today's accumulated USD spend has reached the configured daily cap."""
+        return cls._get_daily_spend_usd() >= float(settings.assistant_daily_budget_usd)
+
+    @classmethod
+    def record_external_llm_usage(cls, tokens: int, cost_usd: float) -> None:
+        """Records token and USD usage from external subsystems (e.g. Horizon LLM actions)."""
+        if tokens > 0:
+            cls._increment_tokens(tokens)
+        if cost_usd > 0:
+            cls._increment_spend_usd(cost_usd)
 
     @classmethod
     def _get_simulated_tasks_today(cls) -> int:
@@ -221,12 +293,31 @@ class AssistantService:
         import httpx
         from app.schemas.assistant import AssistantProbeResponseDto
 
+        from fastapi import HTTPException, status
+
         target_provider = req.provider if (req and req.provider) else settings.llm_provider
         target_base_url = req.base_url if (req and req.base_url) else settings.active_base_url
         target_model = req.model_name if (req and req.model_name) else settings.active_model
-        target_key = req.api_key if (req and req.api_key) else settings.active_api_key
 
         clean_base = target_base_url.rstrip("/")
+        allow_loopback = "ollama" in (target_provider or "").lower()
+        try:
+            validate_outbound_url(clean_base, allow_loopback=allow_loopback)
+        except SecurityPolicyException as sec_err:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Security Policy Violation: {sec_err}",
+            ) from sec_err
+
+        # Credential isolation: NEVER send stored backend active_api_key to a different base_url
+        explicit_key = req.api_key.strip() if (req and req.api_key and req.api_key.strip()) else None
+        if explicit_key is not None:
+            target_key = explicit_key
+        elif not (req and req.base_url) or is_same_origin_base_url(clean_base, settings.active_base_url):
+            target_key = settings.active_api_key
+        else:
+            target_key = ""
+
         start_time = time.time()
 
         try:
@@ -234,10 +325,10 @@ class AssistantService:
             if target_key:
                 headers["Authorization"] = f"Bearer {target_key}"
 
-            # Attempt a light GET request to base URL or /models
-            async with httpx.AsyncClient(timeout=5.0) as client:
+            # Attempt a light GET request to base URL or /models (redirects disabled to prevent SSRF/key leak)
+            async with managed_http_client(timeout=5.0, follow_redirects=False) as client:
                 probe_url = f"{clean_base}/models" if not clean_base.endswith("/models") else clean_base
-                res = await client.get(probe_url, headers=headers)
+                res = await client.get(probe_url, headers=headers, timeout=5.0)
                 latency_ms = round((time.time() - start_time) * 1000, 2)
 
                 if res.status_code in (200, 201):
@@ -326,7 +417,9 @@ class AssistantService:
         llm_provider_used = llm_result.get("provider", settings.llm_provider)
         llm_tool_steps = llm_result.get("tool_steps", [])
 
-        # Track spend
+        # Track tokens and spend
+        if llm_success and llm_tokens:
+            cls._increment_tokens(int(llm_tokens))
         if llm_success and llm_cost > 0:
             cls._increment_spend_usd(llm_cost)
 

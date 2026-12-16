@@ -4,6 +4,7 @@ Provides read-only endpoints for accounts, connectors, transactions, portfolio, 
 Ensures zero 404 errors when running frontend with VITE_DEMO_MODE=false.
 """
 
+import asyncio
 from typing import List, Dict, Any, Optional
 from fastapi import APIRouter
 
@@ -364,7 +365,7 @@ async def get_market_calendar() -> List[Dict[str, Any]]:
 
 @router.get("/ledger/entries", summary="Get Journal Entries List")
 async def get_ledger_entries() -> List[Dict[str, Any]]:
-    parsed = BeancountBridge.parse_ledger_entries_and_balances(settings.beancount_file_path)
+    parsed = await asyncio.to_thread(BeancountBridge.parse_ledger_entries_and_balances, settings.beancount_file_path)
     file_entries = parsed.get("entries", [])
     existing_ids = {e["id"] for e in file_entries if "id" in e}
     result = list(file_entries)

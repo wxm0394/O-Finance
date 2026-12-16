@@ -496,6 +496,22 @@ export const TransactionService = {
 
 export const LedgerService = {
   getJournalEntries: () => ApiClient.request('/api/v1/ledger/entries', () => INITIAL_JOURNAL_ENTRIES),
+  getAnalytics: (baseCurrency: CurrencyCode = 'USD') =>
+    ApiClient.request(`/api/v1/ledger/analytics?base_currency=${baseCurrency}`, () => ({
+      base_currency: baseCurrency,
+      ending_nav: 0,
+      total_cash: 0,
+      total_invested: 0,
+      twr_pct: 0,
+      xirr_pct: 0,
+      cash_drag_pct: 0,
+      risk_free_rate_pct: 4.5,
+      estimated_annual_cash_drag_cost: 0,
+      open_lots: [],
+      tlh_candidates: [],
+      wash_sale_warnings: [],
+      total_estimated_tax_shield: 0,
+    })),
   getFavaStatus: () =>
     ApiClient.request('/api/v1/ledger/status', () => ({
       serviceStatus: 'Placeholder Integration (Local Fava Not Running)',
@@ -556,6 +572,58 @@ export const ResearchService = {
         slippage_bps: params.slippageBps ?? 2.0,
       }),
     }),
+  optimizePortfolio: (payload: {
+    method: 'hrp' | 'black_litterman' | 'inverse_volatility';
+    symbols: string[];
+    max_weight?: number;
+    views?: Record<string, number>;
+    current_holdings?: Record<string, { quantity: number; price: number }>;
+    available_cash?: number;
+  }) =>
+    ApiClient.request(
+      '/api/v1/quant/optimize-portfolio',
+      () => ({
+        method: payload.method,
+        symbols: payload.symbols,
+        target_weights: {},
+        posterior_expected_returns_pct: {},
+        expected_annual_return_pct: 0,
+        expected_annual_volatility_pct: 0,
+        expected_sharpe_ratio: 0,
+        diversification_ratio: 1,
+        herfindahl_index: 0,
+        max_weight_cap_pct: (payload.max_weight ?? 0.25) * 100,
+        rebalance_plan: { trades: [], estimated_turnover_pct: 0, residual_cash: payload.available_cash ?? 0 },
+      }),
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    ),
+  stageRebalance: (payload: {
+    method: string;
+    trades: Array<{
+      symbol: string;
+      side: 'BUY' | 'SELL';
+      shares: number;
+      estimated_price: number;
+      broker?: 'ibkr' | 'schwab';
+      account_id?: string;
+    }>;
+  }) =>
+    ApiClient.request(
+      '/api/v1/quant/stage-rebalance',
+      () => ({
+        status: 'PENDING_APPROVAL',
+        staged_count: payload.trades.length,
+        approval_ids: payload.trades.map((_, idx) => `APR-REBAL-${Date.now().toString().slice(-4)}-${idx + 1}`),
+        message: `Staged ${payload.trades.length} dry-run rebalance order draft(s) to Approval Inbox (Demo Mode).`,
+      }),
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    ),
   getDailyAnalysisConnectorStatus: () =>
     ApiClient.request('/api/v1/market-intelligence/connector-status', () => ({
       serviceName: 'Daily Analysis Connector (daily_stock_analysis)',

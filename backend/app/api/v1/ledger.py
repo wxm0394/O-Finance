@@ -3,20 +3,23 @@ O-Finance Ledger API Endpoints (/api/v1/ledger)
 Provides Beancount ledger status and atomic posting of approved journal entries.
 """
 
+import asyncio
 from pathlib import Path
 from typing import Any, Dict, List
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.database import get_db_session
+from app.core.security import SecurityPolicyException, validate_ledger_file_path
 from app.ledger.beancount_bridge import BeancountBridge, BeancountPostingItem, BeancountValidationError
 from app.services.approval_service import ApprovalService
 from app.services.audit_service import AuditService
 from app.schemas.ledger import (
     CsvImportRequestDto,
     CsvImportResponseDto,
+    LedgerAnalyticsDto,
     LedgerStatusDto,
     PostApprovedJournalEntryRequestDto,
     PostApprovedJournalEntryResponseDto,
@@ -37,8 +40,8 @@ async def get_ledger_status(
 ) -> LedgerStatusDto:
     beancount_file_path = str(Path(settings.beancount_file_path).expanduser().resolve())
 
-    # Run bean-check
-    bean_check = BeancountBridge.run_bean_check(ledger_path=beancount_file_path)
+    # Run bean-check off the asyncio event loop
+    bean_check = await asyncio.to_thread(BeancountBridge.run_bean_check, beancount_file_path)
 
     # Probe Fava endpoint
     # Parse host and port from fava_server_url (e.g. "http://127.0.0.1:5000")
@@ -55,7 +58,7 @@ async def get_ledger_status(
     else:
         fava_host = host_part
 
-    fava_status = BeancountBridge.probe_fava_endpoint(
+    fava_status = await BeancountBridge.probe_fava_endpoint_async(
         host=fava_host, port=fava_port
     )
 
@@ -64,6 +67,28 @@ async def get_ledger_status(
         bean_check=bean_check,
         fava_status=fava_status,
     )
+
+
+@router.get(
+    "/analytics",
+    response_model=LedgerAnalyticsDto,
+    summary="Get Beancount TWR, XIRR, Cash Drag & Tax-Loss Harvesting Analytics",
+    description="Computes deterministic Time-Weighted Return (TWR), Money-Weighted Return (XIRR), Cash Drag, and Lot-level Tax-Loss Harvesting candidates from the authoritative Beancount ledger.",
+)
+async def get_ledger_analytics(
+    base_currency: str = Query(default="USD", pattern="^(USD|GBP|EUR|CNY)$"),
+) -> LedgerAnalyticsDto:
+    beancount_file_path = str(Path(settings.beancount_file_path).expanduser().resolve())
+    perf = await asyncio.to_thread(
+        BeancountBridge.compute_twr_xirr_and_cash_drag,
+        beancount_file_path,
+        base_currency=base_currency,
+    )
+    tlh = await asyncio.to_thread(
+        BeancountBridge.analyze_lots_and_tax_loss_harvesting,
+        beancount_file_path,
+    )
+    return LedgerAnalyticsDto(**perf, **tlh)
 
 
 @router.post(
@@ -76,8 +101,19 @@ async def post_approved_journal_entry(
     payload: PostApprovedJournalEntryRequestDto,
     session: AsyncSession = Depends(get_db_session),
 ) -> PostApprovedJournalEntryResponseDto:
-    # Use provided beancount_file_path or fall back to settings
-    beancount_file_path = str(Path(payload.beancount_file_path or settings.beancount_file_path).expanduser().resolve())
+    # Validate ledger path against path traversal & directory escape
+    try:
+        validated_path = validate_ledger_file_path(
+            payload.beancount_file_path,
+            settings.beancount_file_path,
+            restrict_to_default_dir=(settings.app_env != "test"),
+        )
+    except SecurityPolicyException as sec_err:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(sec_err),
+        ) from sec_err
+    beancount_file_path = str(validated_path)
 
     try:
         audit_entry, formatted_entry = await BeancountBridge.execute_approved_journal_entry(
@@ -142,7 +178,15 @@ async def import_csv_statement(
             # Validate double-entry balance and account naming
             BeancountBridge.verify_double_entry_balance(postings)
 
-            if row.confidence >= 0.85:
+            # In production/development, do not trust client-supplied confidence to bypass HITL approval
+            trust_client_confidence = (
+                settings.app_env == "test" or settings.csv_import_trust_client_confidence
+            )
+            effective_confidence = (
+                row.confidence if trust_client_confidence else min(float(row.confidence), 0.84)
+            )
+
+            if effective_confidence >= 0.85:
                 # High confidence -> direct audit log & Beancount append
                 audit_entry = await AuditService.append_entry(
                     session=session,
@@ -170,7 +214,7 @@ async def import_csv_statement(
                     audit_hash=audit_entry.verification_hash,
                 )
 
-                BeancountBridge.append_entry_atomic(beancount_file_path, formatted_entry)
+                await asyncio.to_thread(BeancountBridge.append_entry_atomic, beancount_file_path, formatted_entry)
                 posted_count += 1
                 details.append({
                     "row_index": idx,

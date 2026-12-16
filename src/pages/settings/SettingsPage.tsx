@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { useOFinance } from '../../app/providers/OFinanceContext';
+import { useOFinanceData } from '../../app/providers/OFinanceContext';
 import { useI18n } from '../../i18n';
 import { CurrencyCode } from '../../types';
 import { Save, RotateCcw, HardDrive, Shield, Server, Info, AlertTriangle, Globe } from 'lucide-react';
@@ -7,7 +7,7 @@ import { ApiClient } from '../../services/api/client';
 
 export const SettingsPage: React.FC = () => {
   const { locale, setLocale, t } = useI18n();
-  const { settings, updateSettings, showToast } = useOFinance();
+  const { settings, updateSettings, showToast } = useOFinanceData();
 
   const [formState, setFormState] = useState(settings);
 

@@ -1,9 +1,17 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, Cell } from 'recharts';
-import { useOFinance } from '../../app/providers/OFinanceContext';
-import { AssetClass, PortfolioHolding, CurrencyCode } from '../../types';
-import { convertCurrency, formatCurrency, formatPercent } from '../../utils/finance';
-import { ArrowUpDown, Eye, X, PieChart, DollarSign, TrendingUp } from 'lucide-react';
+import { useOFinanceData } from '../../app/providers/OFinanceContext';
+import { AssetClass, PortfolioHolding, CurrencyCode, PortfolioOptimizationMethod } from '../../types';
+import {
+  calculatePortfolioAttributionAndTLH,
+  optimizePortfolioAllocationLocal,
+  convertCurrency,
+  formatCurrency,
+  formatPercent,
+} from '../../utils/finance';
+import { ResearchService } from '../../services';
+import { Modal } from '../../components/Modal';
+import { ArrowUpDown, Eye, PieChart, DollarSign, TrendingUp, Scale, Sliders, Send } from 'lucide-react';
 import { useI18n } from '../../i18n';
 
 const ASSET_CLASSES: AssetClass[] = [
@@ -30,8 +38,15 @@ const DIVIDEND_HISTORY_YTD = [
 ];
 
 export const PortfolioPage: React.FC = () => {
-  const { t, l } = useI18n();
-  const { holdings, wealthSummary, netWorthHistory, baseCurrency } = useOFinance();
+  const { t, l, locale } = useI18n();
+  const { accounts, holdings, transactions, wealthSummary, netWorthHistory, baseCurrency, settings, showToast, appendAuditLog } = useOFinanceData();
+  const tooltipStyle = useMemo(
+    () =>
+      settings.theme === 'dark'
+        ? { backgroundColor: '#0F172A', borderColor: '#334155', fontSize: '11px', color: '#F8FAFC', borderRadius: '6px' }
+        : { backgroundColor: '#FFFFFF', borderColor: '#CBD5E1', fontSize: '11px', color: '#0F172A', borderRadius: '6px', boxShadow: '0 4px 12px rgba(15,23,42,0.08)' },
+    [settings.theme]
+  );
 
   const [accountFilter, setAccountFilter] = useState('ALL');
   const [marketFilter, setMarketFilter] = useState('ALL');
@@ -39,7 +54,11 @@ export const PortfolioPage: React.FC = () => {
   const [sortBy, setSortBy] = useState<'marketValue' | 'returnPct' | 'unrealizedPnL'>('marketValue');
   const [sortDesc, setSortDesc] = useState(true);
   const [selectedHolding, setSelectedHolding] = useState<PortfolioHolding | null>(null);
-  const [analyticsTab, setAnalyticsTab] = useState<'risk' | 'dividends' | 'performance'>('risk');
+  const [analyticsTab, setAnalyticsTab] = useState<'risk' | 'dividends' | 'performance' | 'beancount' | 'optimizer'>('risk');
+  const [optMethod, setOptMethod] = useState<PortfolioOptimizationMethod>('hrp');
+  const [optMaxWeightPct, setOptMaxWeightPct] = useState<number>(15);
+  const [blViews, setBlViews] = useState<Record<string, number>>({ NVDA: 0.18, VOO: 0.11, TLT: 0.06 });
+  const [isStagingRebalance, setIsStagingRebalance] = useState(false);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -142,6 +161,67 @@ export const PortfolioPage: React.FC = () => {
       val,
       pct: Number(((val / total) * 100).toFixed(2)),
     }));
+  }, [holdings, portfolioMetrics.totalMarketVal, baseCurrency]);
+
+  const beancountAnalytics = useMemo(
+    () => calculatePortfolioAttributionAndTLH(accounts, holdings, transactions, baseCurrency),
+    [accounts, holdings, transactions, baseCurrency]
+  );
+
+  const optimizationResult = useMemo(
+    () =>
+      optimizePortfolioAllocationLocal(accounts, holdings, baseCurrency, {
+        method: optMethod,
+        maxWeight: optMaxWeightPct / 100,
+        views: blViews,
+      }),
+    [accounts, holdings, baseCurrency, optMethod, optMaxWeightPct, blViews]
+  );
+
+  const handleStageRebalance = async () => {
+    if (optimizationResult.trades.length === 0) {
+      showToast('No discrete rebalance trades above minimum threshold to stage.', 'info');
+      return;
+    }
+    setIsStagingRebalance(true);
+    try {
+      const res: any = await ResearchService.stageRebalance({
+        method: optMethod,
+        trades: optimizationResult.trades.slice(0, 10).map((tr) => ({
+          symbol: tr.symbol,
+          side: tr.side,
+          shares: tr.shares,
+          estimated_price: tr.estimatedPrice,
+          broker: 'ibkr',
+          account_id: 'U12345678',
+        })),
+      });
+      appendAuditLog({
+        category: 'Approval Decision',
+        actor: `PortfolioOptimizer (${optMethod.toUpperCase()})`,
+        action: `Staged ${res.staged_count ?? optimizationResult.trades.length} discrete rebalance drafts`,
+        target: 'Approval Inbox (HITL)',
+        severity: 'Info',
+        details: `Dry-run discrete allocation drafts queued for operator sign-off (Max Cap ${optMaxWeightPct}%).`,
+      });
+      showToast(res.message || `Staged ${optimizationResult.trades.length} rebalance order drafts to Approval Inbox.`, 'success');
+    } catch (err: any) {
+      showToast(`Failed to stage rebalance drafts: ${err?.message || 'Unknown error'}`, 'warning');
+    } finally {
+      setIsStagingRebalance(false);
+    }
+  };
+
+  const topConcentrationHoldings = useMemo(() => {
+    const total = portfolioMetrics.totalMarketVal || 1;
+    return holdings
+      .map((h) => {
+        const valBase = convertCurrency(h.marketValue, h.currency, baseCurrency);
+        const weight = ((valBase / total) * 100).toFixed(2);
+        return { holding: h, valBase, weight, isOverCap: Number(weight) > 12.0 };
+      })
+      .sort((a, b) => b.valBase - a.valBase)
+      .slice(0, 10);
   }, [holdings, portfolioMetrics.totalMarketVal, baseCurrency]);
 
   return (
@@ -388,9 +468,11 @@ export const PortfolioPage: React.FC = () => {
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-800 pb-2">
         <div className="flex items-center gap-2 text-xs font-mono">
           {[
-            { id: 'risk', label: '1. Concentration Risk, Sector & Currency Exposure', icon: PieChart },
-            { id: 'dividends', label: `2. Dividend Distribution History & Withholding Tax (${DIVIDEND_HISTORY_YTD.length})`, icon: DollarSign },
-            { id: 'performance', label: '3. Historical Performance & Benchmark Attribution (12M)', icon: TrendingUp },
+            { id: 'risk', label: locale === 'zh' ? '1. 集中度风控、行业与币种敞口' : '1. Concentration Risk, Sector & Currency Exposure', icon: PieChart },
+            { id: 'dividends', label: locale === 'zh' ? `2. 股息分红与跨境扣税 (${DIVIDEND_HISTORY_YTD.length})` : `2. Dividend Distribution History & Withholding Tax (${DIVIDEND_HISTORY_YTD.length})`, icon: DollarSign },
+            { id: 'performance', label: locale === 'zh' ? '3. 12 个月历史业绩与基准归因' : '3. Historical Performance & Benchmark Attribution (12M)', icon: TrendingUp },
+            { id: 'beancount', label: locale === 'zh' ? `4. Beancount TWR/XIRR、现金拖累与税损收割 (${beancountAnalytics.tlhCandidates.length})` : `4. Beancount TWR/XIRR, Cash Drag & TLH (${beancountAnalytics.tlhCandidates.length})`, icon: Scale },
+            { id: 'optimizer', label: locale === 'zh' ? `5. HRP / Black-Litterman 优化与再平衡 (${optimizationResult.trades.length})` : `5. HRP / Black-Litterman & Rebalance (${optimizationResult.trades.length})`, icon: Sliders },
           ].map((tab) => {
             const Icon = tab.icon;
             return (
@@ -430,7 +512,7 @@ export const PortfolioPage: React.FC = () => {
                   <XAxis type="number" tick={{ fontSize: 10, fill: '#94A3B8' }} unit="%" />
                   <YAxis dataKey="name" type="category" width={135} tick={{ fontSize: 10, fill: '#94A3B8' }} />
                   <Tooltip
-                    contentStyle={{ backgroundColor: '#0F172A', borderColor: '#334155', fontSize: '11px', color: '#F8FAFC' }}
+                    contentStyle={tooltipStyle}
                     formatter={(val: unknown) => `${val}%`}
                   />
                   <Bar dataKey="pct" fill="#3B82F6" radius={[0, 3, 3, 0]}>
@@ -471,35 +553,22 @@ export const PortfolioPage: React.FC = () => {
             </div>
 
             <div className="space-y-2 text-xs font-mono">
-              {holdings
-                .slice()
-                .sort(
-                  (a, b) =>
-                    convertCurrency(b.marketValue, b.currency, baseCurrency) -
-                    convertCurrency(a.marketValue, a.currency, baseCurrency)
-                )
-                .slice(0, 10)
-                .map((h, i) => {
-                  const valBase = convertCurrency(h.marketValue, h.currency, baseCurrency);
-                  const weight = ((valBase / portfolioMetrics.totalMarketVal) * 100).toFixed(2);
-                  const isOverCap = Number(weight) > 12.0;
-                  return (
-                    <div key={h.id} className="flex items-center justify-between text-[11px]">
-                      <span className="text-slate-700 dark:text-slate-300 truncate">
-                        {i + 1}. <strong>{h.symbol}</strong> ({h.institution.split(' ')[0]})
-                      </span>
-                      <span
-                        className={`tabular-nums ${
-                          isOverCap
-                            ? 'text-amber-600 dark:text-amber-400 font-bold'
-                            : 'text-slate-900 dark:text-slate-100'
-                        }`}
-                      >
-                        {weight}% {isOverCap ? '(!)' : ''}
-                      </span>
-                    </div>
-                  );
-                })}
+              {topConcentrationHoldings.map(({ holding: h, weight, isOverCap }, i) => (
+                <div key={h.id} className="flex items-center justify-between text-[11px]">
+                  <span className="text-slate-700 dark:text-slate-300 truncate">
+                    {i + 1}. <strong>{h.symbol}</strong> ({h.institution.split(' ')[0]})
+                  </span>
+                  <span
+                    className={`tabular-nums ${
+                      isOverCap
+                        ? 'text-amber-600 dark:text-amber-400 font-bold'
+                        : 'text-slate-900 dark:text-slate-100'
+                    }`}
+                  >
+                    {weight}% {isOverCap ? '(!)' : ''}
+                  </span>
+                </div>
+              ))}
             </div>
           </div>
 
@@ -682,33 +751,313 @@ export const PortfolioPage: React.FC = () => {
         </div>
       )}
 
-      {/* Holding Lot & Change History Modal */}
-      {selectedHolding && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="Holding Position Details"
-          className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4"
-        >
-          <div className="bg-white dark:bg-[#111726] border border-slate-200 dark:border-slate-700 rounded max-w-xl w-full p-5 space-y-4 shadow-2xl">
-            <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-3">
+      {/* TAB 4: P1 Beancount Performance Attribution (TWR / XIRR), Cash Drag & Tax-Loss Harvesting */}
+      {analyticsTab === 'beancount' && (
+        <div className="space-y-4">
+          <div className="grid grid-cols-2 md:grid-cols-5 gap-3 font-mono">
+            <div className="p-3.5 rounded bg-white dark:bg-[#0F1420] border border-slate-200 dark:border-slate-800">
+              <div className="text-[11px] text-slate-500">Time-Weighted Return (TWR)</div>
+              <div className="text-base font-bold text-emerald-600 dark:text-emerald-400 mt-1 tabular-nums">
+                {formatPercent(beancountAnalytics.twrPct)}
+              </div>
+              <div className="text-[10px] text-slate-400 mt-0.5">Cashflow-Adjusted</div>
+            </div>
+            <div className="p-3.5 rounded bg-white dark:bg-[#0F1420] border border-slate-200 dark:border-slate-800">
+              <div className="text-[11px] text-slate-500">Money-Weighted (XIRR)</div>
+              <div className="text-base font-bold text-blue-600 dark:text-blue-400 mt-1 tabular-nums">
+                {formatPercent(beancountAnalytics.xirrPct)}
+              </div>
+              <div className="text-[10px] text-slate-400 mt-0.5">Internal Transfers Excluded</div>
+            </div>
+            <div className="p-3.5 rounded bg-white dark:bg-[#0F1420] border border-slate-200 dark:border-slate-800">
+              <div className="text-[11px] text-slate-500">Cash Drag Ratio</div>
+              <div className="text-base font-bold text-amber-600 dark:text-amber-400 mt-1 tabular-nums">
+                {beancountAnalytics.cashDragPct.toFixed(2)}%
+              </div>
+              <div className="text-[10px] text-slate-400 mt-0.5">
+                Idle Cash: {formatCurrency(beancountAnalytics.totalCashInBase, baseCurrency, { compact: true })}
+              </div>
+            </div>
+            <div className="p-3.5 rounded bg-white dark:bg-[#0F1420] border border-slate-200 dark:border-slate-800">
+              <div className="text-[11px] text-slate-500">Est. Annual Cash Drag</div>
+              <div className="text-base font-bold text-rose-600 dark:text-rose-400 mt-1 tabular-nums">
+                {formatCurrency(beancountAnalytics.estimatedAnnualCashDragCost, baseCurrency)}
+              </div>
+              <div className="text-[10px] text-slate-400 mt-0.5">
+                @ {beancountAnalytics.riskFreeRatePct}% Rf Benchmark
+              </div>
+            </div>
+            <div className="p-3.5 rounded bg-white dark:bg-[#0F1420] border border-slate-200 dark:border-slate-800">
+              <div className="text-[11px] text-slate-500">Est. TLH Tax Shield (25%)</div>
+              <div className="text-base font-bold text-emerald-600 dark:text-emerald-400 mt-1 tabular-nums">
+                {formatCurrency(beancountAnalytics.totalEstimatedTaxShield, baseCurrency)}
+              </div>
+              <div className="text-[10px] text-slate-400 mt-0.5">
+                {beancountAnalytics.washSaleWarningCount} Wash-Sale Warning(s)
+              </div>
+            </div>
+          </div>
+
+          <div className="p-4 rounded bg-white dark:bg-[#0F1420] border border-slate-200 dark:border-slate-800 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
-                <h3 className="text-sm font-display font-bold text-slate-900 dark:text-white">
-                  {selectedHolding.symbol} · {selectedHolding.securityName} (DEMO POSITION)
-                </h3>
-                <p className="text-[11px] font-mono text-slate-500">
-                  {selectedHolding.accountName} · Last Price Update: {selectedHolding.lastPriceUpdate}
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+                  Tax-Loss Harvesting (TLH) & 30-Day Wash-Sale Scanner
+                </h2>
+                <p className="text-[11px] text-slate-500">
+                  Scans open cost-basis lots for unrealized losses and cross-account 30-day wash-sale windows.
                 </p>
               </div>
-              <button
-                type="button"
-                aria-label="Close position modal"
-                onClick={() => setSelectedHolding(null)}
-                className="text-slate-400 hover:text-slate-200"
-              >
-                <X className="w-4 h-4" />
-              </button>
+              <span className="text-xs font-mono text-slate-500">
+                {beancountAnalytics.tlhCandidates.length} Candidate Lot(s)
+              </span>
             </div>
+
+            {beancountAnalytics.tlhCandidates.length === 0 ? (
+              <div className="p-4 rounded bg-slate-50 dark:bg-slate-900/60 text-xs font-mono text-slate-500">
+                No unrealized loss lots currently qualify for Tax-Loss Harvesting.
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs font-mono">
+                  <thead>
+                    <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] text-slate-500">
+                      <th className="py-2 pr-3 font-medium">Symbol</th>
+                      <th className="py-2 px-3 font-medium">Account</th>
+                      <th className="py-2 px-3 font-medium text-right">Cost Basis</th>
+                      <th className="py-2 px-3 font-medium text-right">Market Value</th>
+                      <th className="py-2 px-3 font-medium text-right">Unrealized Loss</th>
+                      <th className="py-2 px-3 font-medium text-right">Est. Tax Shield</th>
+                      <th className="py-2 px-3 font-medium">Term</th>
+                      <th className="py-2 pl-3 font-medium text-right">Wash-Sale Check</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70 text-[11px]">
+                    {beancountAnalytics.tlhCandidates.map((cand) => (
+                      <tr key={`${cand.symbol}-${cand.accountName}`} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                        <td className="py-2.5 pr-3 font-bold text-blue-600 dark:text-blue-400">
+                          {cand.symbol}
+                        </td>
+                        <td className="py-2.5 px-3 font-sans text-slate-700 dark:text-slate-300">
+                          {cand.accountName}
+                        </td>
+                        <td className="py-2.5 px-3 text-right tabular-nums">
+                          {formatCurrency(cand.costBasisInBase, baseCurrency)}
+                        </td>
+                        <td className="py-2.5 px-3 text-right tabular-nums">
+                          {formatCurrency(cand.marketValueInBase, baseCurrency)}
+                        </td>
+                        <td className="py-2.5 px-3 text-right tabular-nums text-rose-500 font-semibold">
+                          {formatCurrency(cand.unrealizedLossInBase, baseCurrency)}
+                        </td>
+                        <td className="py-2.5 px-3 text-right tabular-nums text-emerald-600 dark:text-emerald-400 font-bold">
+                          +{formatCurrency(cand.estimatedTaxShieldInBase, baseCurrency)}
+                        </td>
+                        <td className="py-2.5 px-3 text-slate-500">{cand.term}</td>
+                        <td className="py-2.5 pl-3 text-right">
+                          <span
+                            title={cand.washSaleReason}
+                            className={
+                              cand.washSaleRisk
+                                ? 'text-amber-600 dark:text-amber-400 font-bold'
+                                : 'text-emerald-600 dark:text-emerald-400 font-semibold'
+                            }
+                          >
+                            {cand.washSaleRisk ? 'WASH-SALE RISK' : 'CLEAR'}
+                          </span>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* TAB 5: P2 Deterministic Portfolio Optimizer (HRP / Black-Litterman) & HITL Rebalance */}
+      {analyticsTab === 'optimizer' && (
+        <div className="space-y-4">
+          <div className="p-4 rounded bg-white dark:bg-[#0F1420] border border-slate-200 dark:border-slate-800 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+                  Deterministic Portfolio Optimizer & Discrete Share Rebalance (HITL)
+                </h2>
+                <p className="text-[11px] text-slate-500">
+                  Computes target weights via Hierarchical Risk Parity (HRP) or Black-Litterman and stages cash-constrained dry-run trades to Approval Inbox.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 text-xs font-mono">
+                {(['hrp', 'black_litterman', 'inverse_volatility'] as PortfolioOptimizationMethod[]).map((m) => (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => setOptMethod(m)}
+                    className={`px-2.5 py-1 rounded transition-colors ${
+                      optMethod === m
+                        ? 'bg-blue-600 text-white font-semibold'
+                        : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    {m === 'hrp' ? 'HRP' : m === 'black_litterman' ? 'Black-Litterman' : 'Inv-Vol'}
+                  </button>
+                ))}
+                <label className="flex items-center gap-1.5 px-2 py-1 rounded bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                  <span className="text-slate-400">Cap:</span>
+                  <input
+                    type="number"
+                    min={8}
+                    max={50}
+                    value={optMaxWeightPct}
+                    onChange={(e) => setOptMaxWeightPct(Math.max(8, Math.min(50, Number(e.target.value) || 15)))}
+                    className="w-12 bg-transparent text-right font-bold focus:outline-none"
+                  />
+                  <span>%</span>
+                </label>
+              </div>
+            </div>
+
+            {optMethod === 'black_litterman' && (
+              <div className="p-3 rounded bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 flex flex-wrap items-center gap-4 text-xs font-mono">
+                <span className="text-slate-400 font-semibold">Subjective Annual Return Views:</span>
+                {(['NVDA', 'VOO', 'TLT'] as const).map((sym) => (
+                  <label key={sym} className="flex items-center gap-1.5">
+                    <span className="font-bold text-blue-500">{sym}</span>
+                    <input
+                      type="number"
+                      step={1}
+                      value={Math.round((blViews[sym] ?? 0.1) * 100)}
+                      onChange={(e) =>
+                        setBlViews((prev) => ({ ...prev, [sym]: (Number(e.target.value) || 0) / 100 }))
+                      }
+                      className="w-14 px-1.5 py-0.5 rounded bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-right"
+                    />
+                    <span>%</span>
+                  </label>
+                ))}
+              </div>
+            )}
+
+            <div className="grid grid-cols-2 md:grid-cols-5 gap-3 font-mono">
+              <div className="p-3 rounded bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800">
+                <div className="text-[10px] text-slate-400">Ex-Ante Return</div>
+                <div className="text-base font-bold text-emerald-500 tabular-nums">
+                  {formatPercent(optimizationResult.expectedAnnualReturnPct)}
+                </div>
+              </div>
+              <div className="p-3 rounded bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800">
+                <div className="text-[10px] text-slate-400">Ex-Ante Volatility</div>
+                <div className="text-base font-bold tabular-nums">
+                  {optimizationResult.expectedAnnualVolatilityPct.toFixed(2)}%
+                </div>
+              </div>
+              <div className="p-3 rounded bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800">
+                <div className="text-[10px] text-slate-400">Expected Sharpe</div>
+                <div className="text-base font-bold text-blue-500 tabular-nums">
+                  {optimizationResult.expectedSharpeRatio.toFixed(2)}
+                </div>
+              </div>
+              <div className="p-3 rounded bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800">
+                <div className="text-[10px] text-slate-400">Diversification Ratio</div>
+                <div className="text-base font-bold text-indigo-500 tabular-nums">
+                  {optimizationResult.diversificationRatio.toFixed(2)}x
+                </div>
+              </div>
+              <div className="p-3 rounded bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800">
+                <div className="text-[10px] text-slate-400">Est. Turnover / Cash</div>
+                <div className="text-xs font-bold tabular-nums mt-1">
+                  {optimizationResult.estimatedTurnoverPct.toFixed(1)}% · {formatCurrency(optimizationResult.residualCashInBase, baseCurrency, { compact: true })}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+            <div className="lg:col-span-5 p-4 rounded bg-white dark:bg-[#0F1420] border border-slate-200 dark:border-slate-800 space-y-2.5">
+              <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+                Target vs Current Weights (Top 10)
+              </h3>
+              <div className="space-y-2 text-xs font-mono">
+                {optimizationResult.allocations.slice(0, 10).map((row) => (
+                  <div key={row.symbol} className="flex items-center justify-between text-[11px]">
+                    <span className="font-bold text-slate-800 dark:text-slate-200 w-20">{row.symbol}</span>
+                    <span className="text-slate-400 tabular-nums">Cur {row.currentWeightPct.toFixed(1)}%</span>
+                    <span className="text-blue-500 font-bold tabular-nums">Tgt {row.targetWeightPct.toFixed(1)}%</span>
+                    <span className={`tabular-nums w-16 text-right ${row.driftPct > 1 ? 'text-amber-500' : row.driftPct < -1 ? 'text-emerald-500' : 'text-slate-400'}`}>
+                      {row.driftPct > 0 ? '+' : ''}{row.driftPct.toFixed(1)}%
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="lg:col-span-7 p-4 rounded bg-white dark:bg-[#0F1420] border border-slate-200 dark:border-slate-800 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+                    Discrete Share Rebalance Orders ({optimizationResult.trades.length})
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    Integer-lot dry-run proposals; requires explicit human approval in Approval Inbox.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={isStagingRebalance || optimizationResult.trades.length === 0}
+                  onClick={handleStageRebalance}
+                  className="px-3 py-1.5 rounded bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-medium inline-flex items-center gap-1.5"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  <span>{isStagingRebalance ? 'Staging...' : 'Stage Drafts to Approval Inbox (HITL)'}</span>
+                </button>
+              </div>
+
+              <div className="overflow-x-auto max-h-64 overflow-y-auto">
+                <table className="w-full text-left border-collapse text-xs font-mono">
+                  <thead>
+                    <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] text-slate-500">
+                      <th className="py-2 pr-2 font-medium">Side</th>
+                      <th className="py-2 px-2 font-medium">Symbol</th>
+                      <th className="py-2 px-2 font-medium text-right">Shares</th>
+                      <th className="py-2 px-2 font-medium text-right">Est. Price</th>
+                      <th className="py-2 pl-2 font-medium text-right">Est. Value ({baseCurrency})</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70 text-[11px]">
+                    {optimizationResult.trades.map((tr) => (
+                      <tr key={`${tr.side}-${tr.symbol}`} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                        <td className={`py-2 pr-2 font-bold ${tr.side === 'BUY' ? 'text-emerald-500' : 'text-rose-500'}`}>
+                          {tr.side}
+                        </td>
+                        <td className="py-2 px-2 font-bold text-slate-900 dark:text-white">{tr.symbol}</td>
+                        <td className="py-2 px-2 text-right tabular-nums">{tr.shares}</td>
+                        <td className="py-2 px-2 text-right tabular-nums">
+                          {formatCurrency(tr.estimatedPrice, tr.currency)}
+                        </td>
+                        <td className="py-2 pl-2 text-right tabular-nums font-semibold">
+                          {formatCurrency(tr.estimatedValueInBase, baseCurrency)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Holding Lot & Change History Modal (Unified) */}
+      <Modal
+        open={Boolean(selectedHolding)}
+        onClose={() => setSelectedHolding(null)}
+        title={selectedHolding ? `${selectedHolding.symbol} · ${selectedHolding.securityName}` : ''}
+        subtitle={selectedHolding ? `${selectedHolding.accountName} · Last Price Update: ${selectedHolding.lastPriceUpdate}` : undefined}
+      >
+        {selectedHolding && (
+          <div className="space-y-4">
 
             <div className="grid grid-cols-3 gap-2.5 text-xs font-mono bg-slate-50 dark:bg-slate-900 p-3 rounded border border-slate-200 dark:border-slate-800">
               <div>
@@ -779,8 +1128,8 @@ export const PortfolioPage: React.FC = () => {
               </button>
             </div>
           </div>
-        </div>
-      )}
+        )}
+      </Modal>
     </div>
   );
 };

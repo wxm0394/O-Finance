@@ -16,9 +16,12 @@ import {
   Tooltip,
   ResponsiveContainer,
   Legend,
+  ReferenceLine,
 } from 'recharts';
-import { useOFinance } from '../../app/providers/OFinanceContext';
+import { useOFinanceData } from '../../app/providers/OFinanceContext';
 import { useI18n } from '../../i18n';
+import { ApiClient } from '../../services/api/client';
+import { Modal } from '../../components/Modal';
 import { TimeRange, TransactionRecord, AssistantTaskLog } from '../../types';
 import {
   convertCurrency,
@@ -27,17 +30,17 @@ import {
   FX_LAST_UPDATED,
   SIMULATED_FX_RATES_TO_USD,
 } from '../../utils/finance';
-import { ArrowUpRight, RefreshCw, Eye, X, ExternalLink } from 'lucide-react';
+import { ArrowUpRight, RefreshCw, Eye, ExternalLink } from 'lucide-react';
 
 const TIME_RANGES: TimeRange[] = ['1W', '1M', '3M', '6M', '1Y', 'ALL'];
 
 const CHART_COLORS = ['#3B82F6', '#10B981', '#F59E0B', '#6366F1', '#EC4899', '#14B8A6', '#8B5CF6'];
 
 export const OverviewPage: React.FC = () => {
-  const { t, l } = useI18n();
+  const { t, l, locale } = useI18n();
   const {
     baseCurrency,
-    setBaseCurrency,
+    settings,
     wealthSummary,
     accounts,
     holdings,
@@ -50,10 +53,18 @@ export const OverviewPage: React.FC = () => {
     failedSyncQueue,
     isSyncing,
     triggerSimulatedSync,
-  } = useOFinance();
+  } = useOFinanceData();
 
   const navigate = useNavigate();
   const [selectedRange, setSelectedRange] = useState<TimeRange>('1Y');
+  const tooltipStyle = useMemo(
+    () =>
+      settings.theme === 'dark'
+        ? { backgroundColor: '#0F172A', borderColor: '#334155', fontSize: '12px', color: '#F8FAFC', borderRadius: '6px' }
+        : { backgroundColor: '#FFFFFF', borderColor: '#CBD5E1', fontSize: '12px', color: '#0F172A', borderRadius: '6px', boxShadow: '0 4px 12px rgba(15,23,42,0.08)' },
+    [settings.theme]
+  );
+
   const [selectedActivity, setSelectedActivity] = useState<{
     type: 'transaction' | 'assistant';
     tx?: TransactionRecord;
@@ -122,12 +133,41 @@ export const OverviewPage: React.FC = () => {
       .sort((a, b) => b.value - a.value);
   }, [holdings, wealthSummary.totalCash, baseCurrency]);
 
-  const demoConnectedCount = accounts.filter((a) => a.connectionStatus !== 'Not Connected').length;
-  const notConnectedCount = accounts.filter((a) => a.connectionStatus === 'Not Connected').length;
-  const pendingReviewTxCount = transactions.filter((t) => t.ledgerStatus === 'Pending Approval').length;
-  const anomalyCount =
-    transactions.filter((t) => t.ledgerStatus === 'Anomaly Flagged').length +
-    approvalTasks.filter((t) => t.status === 'Pending' && (t.riskLevel === 'High' || t.riskLevel === 'Critical')).length;
+  const {
+    demoConnectedCount,
+    notConnectedCount,
+    pendingReviewTxCount,
+    anomalyCount,
+    pendingApprovalsCount,
+  } = useMemo(() => {
+    let demoConnected = 0;
+    let notConnected = 0;
+    for (const a of accounts) {
+      if (a.connectionStatus === 'Not Connected') notConnected++;
+      else demoConnected++;
+    }
+    let pendingReviewTx = 0;
+    let anomalyTx = 0;
+    for (const tx of transactions) {
+      if (tx.ledgerStatus === 'Pending Approval') pendingReviewTx++;
+      if (tx.ledgerStatus === 'Anomaly Flagged') anomalyTx++;
+    }
+    let pendingApprovals = 0;
+    let highRiskApprovals = 0;
+    for (const task of approvalTasks) {
+      if (task.status === 'Pending') {
+        pendingApprovals++;
+        if (task.riskLevel === 'High' || task.riskLevel === 'Critical') highRiskApprovals++;
+      }
+    }
+    return {
+      demoConnectedCount: demoConnected,
+      notConnectedCount: notConnected,
+      pendingReviewTxCount: pendingReviewTx,
+      anomalyCount: anomalyTx + highRiskApprovals,
+      pendingApprovalsCount: pendingApprovals,
+    };
+  }, [accounts, transactions, approvalTasks]);
 
   return (
     <div className="space-y-6">
@@ -161,11 +201,19 @@ export const OverviewPage: React.FC = () => {
             ))}
           </div>
 
-          {/* Explicit Runtime Telemetry Pill-free Text */}
+          {/* Honest Runtime Telemetry */}
           <div className="hidden sm:flex items-center gap-2 text-xs font-mono text-slate-500 dark:text-slate-400 px-2.5 py-1 rounded bg-white dark:bg-[#0F1420] border border-slate-200 dark:border-slate-800">
-            <span>Backend: Mock Adapter</span>
+            <span>
+              {ApiClient.isDemoMode
+                ? t.overview.backendLabel
+                : locale === 'zh' ? '后端: 本地 FastAPI' : 'Backend: Local FastAPI'}
+            </span>
             <span aria-hidden="true">·</span>
-            <span>Agent Runtime: Simulated</span>
+            <span>
+              {ApiClient.isDemoMode
+                ? t.overview.agentRuntimeLabel
+                : locale === 'zh' ? 'Agent: Pydantic AI' : 'Agent: Pydantic AI'}
+            </span>
           </div>
         </div>
       </div>
@@ -178,7 +226,7 @@ export const OverviewPage: React.FC = () => {
             {formatCurrency(wealthSummary.totalNetWorth, baseCurrency)}
           </div>
           <div className="text-[11px] font-mono text-emerald-600 dark:text-emerald-400 mt-1">
-            Cash + Inv - Liab
+            {t.overview.netWorthSub}
           </div>
         </div>
 
@@ -188,7 +236,7 @@ export const OverviewPage: React.FC = () => {
             {formatCurrency(wealthSummary.totalCash, baseCurrency)}
           </div>
           <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
-            Matches 6 Accounts Cash
+            {t.overview.totalCashSub}
           </div>
         </div>
 
@@ -198,7 +246,7 @@ export const OverviewPage: React.FC = () => {
             {formatCurrency(wealthSummary.totalInvestments, baseCurrency)}
           </div>
           <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
-            Matches 17 Holdings
+            {t.overview.totalInvestmentsSub}
           </div>
         </div>
 
@@ -246,7 +294,7 @@ export const OverviewPage: React.FC = () => {
       {/* Simulated FX Rates Strip */}
       <div className="px-4 py-2.5 rounded bg-white dark:bg-[#0F1420] border border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs font-mono">
         <div className="flex items-center gap-4 text-slate-600 dark:text-slate-300">
-          <span>DETERMINISTIC FX ENGINE (SIMULATED):</span>
+          <span>{t.overview.fxEngineTitle}</span>
           <span>1 USD = 1.0000 USD</span>
           <span>·</span>
           <span>1 GBP = {SIMULATED_FX_RATES_TO_USD.GBP.toFixed(4)} USD</span>
@@ -265,10 +313,10 @@ export const OverviewPage: React.FC = () => {
           <div className="flex items-center justify-between mb-3">
             <div>
               <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
-                Net Worth History ({selectedRange} · {baseCurrency} Simulated)
+                {t.overview.netWorthHistory} ({selectedRange} · {baseCurrency})
               </h2>
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                Stacked trajectory of Cash Reserves and Investment Holdings
+                {t.overview.netWorthHistorySub}
               </p>
             </div>
             <span className="text-xs font-mono text-slate-500 dark:text-slate-400">
@@ -278,34 +326,44 @@ export const OverviewPage: React.FC = () => {
           <div className="h-64 w-full">
             <ResponsiveContainer width="100%" height="100%">
               <AreaChart data={filteredHistory} margin={{ top: 8, right: 12, left: 8, bottom: 0 }}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#334155" opacity={0.25} />
+                <defs>
+                  <linearGradient id="gradInv" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="5%" stopColor="#3B82F6" stopOpacity={0.35} />
+                    <stop offset="95%" stopColor="#3B82F6" stopOpacity={0.03} />
+                  </linearGradient>
+                  <linearGradient id="gradCash" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="5%" stopColor="#10B981" stopOpacity={0.35} />
+                    <stop offset="95%" stopColor="#10B981" stopOpacity={0.03} />
+                  </linearGradient>
+                </defs>
+                <CartesianGrid strokeDasharray="3 3" stroke="#334155" opacity={0.2} />
                 <XAxis dataKey="label" tick={{ fontSize: 11, fill: '#94A3B8' }} />
                 <YAxis
                   tick={{ fontSize: 11, fill: '#94A3B8' }}
                   tickFormatter={(v) => formatCurrency(v, baseCurrency, { compact: true })}
                 />
                 <Tooltip
-                  contentStyle={{ backgroundColor: '#0F172A', borderColor: '#334155', fontSize: '12px', color: '#F8FAFC' }}
+                  contentStyle={tooltipStyle}
                   formatter={(val: unknown) => formatCurrency(Number(val) || 0, baseCurrency)}
                 />
                 <Legend wrapperStyle={{ fontSize: '11px' }} />
                 <Area
                   type="monotone"
                   dataKey="investments"
-                  name="Investments"
+                  name={t.overview.investments}
                   stackId="1"
                   stroke="#3B82F6"
-                  fill="#3B82F6"
-                  fillOpacity={0.25}
+                  strokeWidth={2}
+                  fill="url(#gradInv)"
                 />
                 <Area
                   type="monotone"
                   dataKey="cash"
-                  name="Cash Reserves"
+                  name={t.overview.cashReserves}
                   stackId="1"
                   stroke="#10B981"
-                  fill="#10B981"
-                  fillOpacity={0.25}
+                  strokeWidth={2}
+                  fill="url(#gradCash)"
                 />
               </AreaChart>
             </ResponsiveContainer>
@@ -316,10 +374,10 @@ export const OverviewPage: React.FC = () => {
         <div className="lg:col-span-4 p-4 rounded bg-white dark:bg-[#0F1420] border border-slate-200 dark:border-slate-800 flex flex-col justify-between">
           <div>
             <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
-              Asset Allocation ({baseCurrency})
+              {t.overview.assetAllocation} ({baseCurrency})
             </h2>
             <p className="text-[11px] text-slate-500 dark:text-slate-400">
-              Cross-account capital distribution
+              {t.overview.assetAllocationSub}
             </p>
           </div>
           <div className="h-44 w-full my-2">
@@ -340,7 +398,7 @@ export const OverviewPage: React.FC = () => {
                   ))}
                 </Pie>
                 <Tooltip
-                  contentStyle={{ backgroundColor: '#0F172A', borderColor: '#334155', fontSize: '12px', color: '#F8FAFC' }}
+                  contentStyle={tooltipStyle}
                   formatter={(val: unknown) => formatCurrency(Number(val) || 0, baseCurrency)}
                 />
               </PieChart>
@@ -380,7 +438,7 @@ export const OverviewPage: React.FC = () => {
                   tickFormatter={(v) => formatCurrency(v, baseCurrency, { compact: true })}
                 />
                 <Tooltip
-                  contentStyle={{ backgroundColor: '#0F172A', borderColor: '#334155', fontSize: '12px', color: '#F8FAFC' }}
+                  contentStyle={tooltipStyle}
                   formatter={(val: unknown) => formatCurrency(Number(val) || 0, baseCurrency)}
                 />
                 <Legend wrapperStyle={{ fontSize: '11px' }} />
@@ -407,8 +465,9 @@ export const OverviewPage: React.FC = () => {
                 <CartesianGrid strokeDasharray="3 3" stroke="#334155" opacity={0.25} />
                 <XAxis dataKey="label" tick={{ fontSize: 10, fill: '#94A3B8' }} />
                 <YAxis tick={{ fontSize: 10, fill: '#94A3B8' }} tickFormatter={(v) => `${v}%`} />
+                <ReferenceLine y={0} stroke="#64748B" strokeDasharray="3 3" opacity={0.5} />
                 <Tooltip
-                  contentStyle={{ backgroundColor: '#0F172A', borderColor: '#334155', fontSize: '12px', color: '#F8FAFC' }}
+                  contentStyle={tooltipStyle}
                   formatter={(val: unknown) => `${val}%`}
                 />
                 <Legend wrapperStyle={{ fontSize: '11px' }} />
@@ -438,10 +497,10 @@ export const OverviewPage: React.FC = () => {
         <div className="lg:col-span-3 p-4 rounded bg-white dark:bg-[#0F1420] border border-slate-200 dark:border-slate-800 flex flex-col justify-between">
           <div>
             <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
-              Currency Exposure ({baseCurrency})
+              {t.overview.currencyExposure} ({baseCurrency})
             </h2>
             <p className="text-[11px] text-slate-500 dark:text-slate-400">
-              USD, GBP, EUR & CNY Net Asset Breakdown
+              {t.overview.currencyBreakdown}
             </p>
           </div>
 
@@ -465,7 +524,7 @@ export const OverviewPage: React.FC = () => {
           </div>
 
           <div className="pt-2 border-t border-slate-100 dark:border-slate-800/80 text-[11px] text-slate-500 dark:text-slate-400 font-mono">
-            Non-USD Hedge Ratio: 0.0% (Unhedged Spot)
+            {t.overview.hedgeRatio}
           </div>
         </div>
       </div>
@@ -477,10 +536,10 @@ export const OverviewPage: React.FC = () => {
           <div className="flex items-center justify-between">
             <div>
               <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
-                Account & Sync Health (DEMO)
+                {t.overview.accountSyncHealth}
               </h2>
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                Read-only connector & reconciliation telemetry
+                {t.overview.accountSyncSub}
               </p>
             </div>
             <button
@@ -547,7 +606,7 @@ export const OverviewPage: React.FC = () => {
               onClick={() => navigate('/approvals')}
               className="text-amber-600 dark:text-amber-400 hover:underline flex items-center gap-1"
             >
-              <span>Review {approvalTasks.filter((t) => t.status === 'Pending').length} Approvals</span>
+              <span>Review {pendingApprovalsCount} Approvals</span>
               <ArrowUpRight className="w-3.5 h-3.5" />
             </button>
           </div>
@@ -558,10 +617,10 @@ export const OverviewPage: React.FC = () => {
           <div className="flex items-center justify-between mb-3">
             <div>
               <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
-                Recent Financial & Assistant Activity (Click Row to Inspect)
+                {t.overview.recentActivity}
               </h2>
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                Bank flows, brokerage executions, dividends, fees, Beancount postings, and OFinanceAssistant runs
+                {t.overview.recentActivitySub}
               </p>
             </div>
             <button
@@ -672,36 +731,19 @@ export const OverviewPage: React.FC = () => {
         </div>
       </div>
 
-      {/* Activity Inspection Modal */}
-      {selectedActivity && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="Activity Detail Inspector"
-          className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4"
-        >
-          <div className="bg-white dark:bg-[#111726] border border-slate-200 dark:border-slate-700 rounded max-w-xl w-full p-5 space-y-4 shadow-2xl">
-            <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-3">
-              <div>
-                <h3 className="text-sm font-display font-bold text-slate-900 dark:text-white">
-                  {selectedActivity.type === 'transaction'
-                    ? `Transaction Record · ${selectedActivity.tx?.id} (DEMO)`
-                    : `OFinanceAssistant Trace · ${selectedActivity.log?.id} (SIMULATED)`}
-                </h3>
-                <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono">
-                  DEMO MODE · SIMULATED FINANCIAL DATA
-                </p>
-              </div>
-              <button
-                type="button"
-                aria-label="Close activity inspector"
-                onClick={() => setSelectedActivity(null)}
-                className="p-1 text-slate-400 hover:text-slate-200"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
+      {/* Activity Inspection Modal (Unified Backdrop + Escape + Scroll Lock) */}
+      <Modal
+        open={Boolean(selectedActivity)}
+        onClose={() => setSelectedActivity(null)}
+        title={
+          selectedActivity?.type === 'transaction'
+            ? `Transaction Record · ${selectedActivity.tx?.id}`
+            : `OFinanceAssistant Trace · ${selectedActivity?.log?.id}`
+        }
+        subtitle={ApiClient.isDemoMode ? 'DEMO MODE · SIMULATED FINANCIAL DATA' : 'LOCAL FASTAPI · LIVE DATA'}
+      >
+        {selectedActivity && (
+          <>
             {selectedActivity.tx && (
               <div className="space-y-3 text-xs">
                 <div className="grid grid-cols-2 gap-2 font-mono bg-slate-50 dark:bg-slate-900/80 p-3 rounded border border-slate-200 dark:border-slate-800">
@@ -803,9 +845,9 @@ export const OverviewPage: React.FC = () => {
                 </div>
               </div>
             )}
-          </div>
-        </div>
-      )}
+          </>
+        )}
+      </Modal>
     </div>
   );
 };

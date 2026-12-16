@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { useOFinance } from '../../app/providers/OFinanceContext';
+import { useOFinanceData } from '../../app/providers/OFinanceContext';
 import { useI18n } from '../../i18n';
 import { formatCurrency, calculateTrialBalance, round2 } from '../../utils/finance';
 import { LedgerService } from '../../services';
@@ -93,7 +93,7 @@ export const AccountingPage: React.FC = () => {
     approveJournalDraft,
     rejectJournalDraft,
     showToast,
-  } = useOFinance();
+  } = useOFinanceData();
 
   const [activeView, setActiveView] = useState<'ledger' | 'statements' | 'reconciliation'>('ledger');
   const [expandedEntryId, setExpandedEntryId] = useState<string | null>('JE-2026-001');

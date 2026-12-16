@@ -6,6 +6,9 @@ import {
   calculateCashFlowTotals,
   runDeterministicBacktest,
   calculateTrialBalance,
+  calculatePortfolioAttributionAndTLH,
+  optimizePortfolioAllocationLocal,
+  solveXIRR,
   formatCurrency,
   SIMULATED_FX_RATES_TO_USD,
 } from './finance';
@@ -417,4 +420,211 @@ test('calculateTrialBalance verifies double-entry conservation on CNY journal en
   assert.equal(cnySummary.totalDebits, 8000);
   assert.equal(cnySummary.totalCredits, 8000);
   assert.equal(cnySummary.residual, 0);
+});
+
+test('P0 backtest includes deterministic Monte Carlo, Walk-Forward, and tail risk metrics', () => {
+  const exp = runDeterministicBacktest({
+    strategyId: 'strat-ma-cross',
+    strategyName: 'Moving Average Crossover',
+    symbol: 'NVDA',
+    benchmark: 'SPY',
+    startDate: '2025-11-01',
+    endDate: '2026-11-01',
+    initialCapital: 100000,
+    commissionBps: 5,
+    slippageBps: 2,
+  });
+
+  assert.ok(typeof exp.metrics.calmarRatio === 'number');
+  assert.ok(typeof exp.metrics.cvar95Pct === 'number');
+  assert.ok(exp.monteCarlo);
+  assert.equal(exp.monteCarlo.iterations, 300);
+  assert.ok(exp.monteCarlo.p5FinalCapital <= exp.monteCarlo.medianFinalCapital);
+  assert.ok(exp.monteCarlo.medianFinalCapital <= exp.monteCarlo.p95FinalCapital);
+  assert.ok(exp.walkForward);
+  assert.equal(exp.walkForward.folds, 3);
+});
+
+test('P1 XIRR solver and Tax-Loss Harvesting / Cash Drag scanner work deterministically', () => {
+  const xirr = solveXIRR([
+    { date: '2025-01-01', amount: -100000 },
+    { date: '2026-01-01', amount: 112000 },
+  ]);
+  assert.ok(xirr > 11.9 && xirr < 12.1);
+
+  const accounts: FinancialAccount[] = [
+    {
+      id: 'acc-1',
+      institution: 'Charles Schwab',
+      accountName: 'Schwab Brokerage',
+      accountNumberMasked: '****1234',
+      accountType: 'Brokerage',
+      currency: 'USD',
+      currentBalance: 46400,
+      availableCash: 20000,
+      investmentValue: 26400,
+      liabilityAmount: 0,
+      lastSync: '2026-11-02',
+      connectionStatus: 'Demo Only',
+      dataFreshness: 'Simulated Live',
+      region: 'US',
+      connectorId: 'conn-schwab',
+    },
+  ];
+  const holdings: PortfolioHolding[] = [
+    {
+      id: 'h-tlt',
+      symbol: 'TLT',
+      securityName: 'iShares 20+ Year Treasury Bond ETF',
+      assetType: 'Bonds',
+      accountId: 'acc-1',
+      accountName: 'Schwab Brokerage',
+      institution: 'Charles Schwab',
+      market: 'US',
+      sector: 'Bonds',
+      country: 'United States',
+      quantity: 275,
+      averageCost: 98.5,
+      currentPrice: 96.0,
+      marketValue: 26400,
+      costBasisTotal: 27087.5,
+      unrealizedPnL: -687.5,
+      returnPct: -2.54,
+      realizedPnLYTD: 0,
+      dividendsYTD: 980,
+      currency: 'USD',
+      lastPriceUpdate: '2026-11-02',
+      recentChanges: [{ date: '2026-10-20', action: 'Buy', shares: 75, price: 96.2 }],
+    },
+  ];
+
+  const analytics = calculatePortfolioAttributionAndTLH(accounts, holdings, [], 'USD', {
+    asOfDate: '2026-11-02',
+    riskFreeRateAnnual: 0.045,
+    marginalTaxRate: 0.25,
+  });
+
+  assert.equal(analytics.totalCashInBase, 20000);
+  assert.equal(analytics.estimatedAnnualCashDragCost, 900);
+  assert.equal(analytics.tlhCandidates.length, 1);
+  assert.equal(analytics.tlhCandidates[0].symbol, 'TLT');
+  assert.equal(analytics.tlhCandidates[0].washSaleRisk, true);
+  assert.equal(analytics.washSaleWarningCount, 1);
+  assert.equal(analytics.totalEstimatedTaxShield, 171.88);
+});
+
+test('P2 HRP and Black-Litterman local optimizer respects weight caps and generates discrete trades', () => {
+  const accounts: FinancialAccount[] = [
+    {
+      id: 'acc-1',
+      institution: 'Interactive Brokers',
+      accountName: 'IBKR Pro',
+      accountNumberMasked: '****1001',
+      accountType: 'Brokerage',
+      currency: 'USD',
+      currentBalance: 120000,
+      availableCash: 20000,
+      investmentValue: 100000,
+      liabilityAmount: 0,
+      lastSync: '2026-11-02',
+      connectionStatus: 'Demo Only',
+      dataFreshness: 'Simulated Live',
+      region: 'US',
+      connectorId: 'conn-ibkr',
+    },
+  ];
+  const holdings: PortfolioHolding[] = [
+    {
+      id: 'h-1',
+      symbol: 'NVDA',
+      securityName: 'NVIDIA Corp',
+      assetType: 'US Equities',
+      accountId: 'acc-1',
+      accountName: 'IBKR Pro',
+      institution: 'Interactive Brokers',
+      market: 'US',
+      sector: 'Technology',
+      country: 'United States',
+      quantity: 500,
+      averageCost: 100,
+      currentPrice: 140,
+      marketValue: 70000,
+      costBasisTotal: 50000,
+      unrealizedPnL: 20000,
+      returnPct: 40,
+      realizedPnLYTD: 0,
+      dividendsYTD: 0,
+      currency: 'USD',
+      lastPriceUpdate: '2026-11-02',
+      recentChanges: [],
+    },
+    {
+      id: 'h-2',
+      symbol: 'TLT',
+      securityName: '20+ Year Treasury ETF',
+      assetType: 'Bonds',
+      accountId: 'acc-1',
+      accountName: 'IBKR Pro',
+      institution: 'Interactive Brokers',
+      market: 'US',
+      sector: 'Bonds',
+      country: 'United States',
+      quantity: 200,
+      averageCost: 100,
+      currentPrice: 100,
+      marketValue: 20000,
+      costBasisTotal: 20000,
+      unrealizedPnL: 0,
+      returnPct: 0,
+      realizedPnLYTD: 0,
+      dividendsYTD: 0,
+      currency: 'USD',
+      lastPriceUpdate: '2026-11-02',
+      recentChanges: [],
+    },
+    {
+      id: 'h-3',
+      symbol: 'VOO',
+      securityName: 'Vanguard S&P 500 ETF',
+      assetType: 'ETFs',
+      accountId: 'acc-1',
+      accountName: 'IBKR Pro',
+      institution: 'Interactive Brokers',
+      market: 'US',
+      sector: 'Equities',
+      country: 'United States',
+      quantity: 20,
+      averageCost: 480,
+      currentPrice: 500,
+      marketValue: 10000,
+      costBasisTotal: 9600,
+      unrealizedPnL: 400,
+      returnPct: 4.17,
+      realizedPnLYTD: 0,
+      dividendsYTD: 0,
+      currency: 'USD',
+      lastPriceUpdate: '2026-11-02',
+      recentChanges: [],
+    },
+  ];
+
+  const hrp = optimizePortfolioAllocationLocal(accounts, holdings, 'USD', {
+    method: 'hrp',
+    maxWeight: 0.45,
+  });
+  const sumWeights = hrp.allocations.reduce((acc, a) => acc + a.targetWeightPct, 0);
+  assert.ok(Math.abs(sumWeights - 100) < 0.2);
+  for (const a of hrp.allocations) {
+    assert.ok(a.targetWeightPct <= 45.05);
+  }
+  assert.ok(hrp.trades.length >= 1);
+  assert.ok(hrp.residualCashInBase >= 0);
+
+  const bl = optimizePortfolioAllocationLocal(accounts, holdings, 'USD', {
+    method: 'black_litterman',
+    maxWeight: 0.5,
+    views: { NVDA: 0.22, TLT: 0.05 },
+  });
+  assert.equal(bl.method, 'black_litterman');
+  assert.ok(bl.expectedSharpeRatio !== 0);
 });

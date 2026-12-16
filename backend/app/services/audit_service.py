@@ -109,6 +109,34 @@ class AuditService:
             return entry
 
     @classmethod
+    async def verify_database_chain_with_count(
+        cls,
+        session: AsyncSession,
+    ) -> Tuple[bool, int, Optional[str]]:
+        """
+        Single-pass verification of the audit log hash chain returning
+        (chain_verified, total_records, error_message) without duplicate table scans.
+        """
+        stmt = select(AuditLogModel).order_by(AuditLogModel.created_at.asc(), AuditLogModel.id.asc())
+        res = await session.execute(stmt)
+        entries = list(res.scalars().all())
+        total_records = len(entries)
+
+        if not entries:
+            return True, 0, None
+
+        first = entries[0]
+        if first.prev_hash != cls.GENESIS_HASH:
+            return (
+                False,
+                total_records,
+                f"Genesis link invalid on entry {first.id}: prev_hash is '{first.prev_hash}', expected '{cls.GENESIS_HASH}'",
+            )
+
+        chain_verified, err = AuditLogModel.verify_chain(entries)
+        return chain_verified, total_records, err
+
+    @classmethod
     async def verify_database_chain(
         cls,
         session: AsyncSession,
@@ -120,16 +148,5 @@ class AuditService:
         2. Every entry's prev_hash matches the preceding record's verification_hash.
         3. The first entry links to GENESIS_HASH.
         """
-        stmt = select(AuditLogModel).order_by(AuditLogModel.created_at.asc(), AuditLogModel.id.asc())
-        res = await session.execute(stmt)
-        entries = list(res.scalars().all())
-
-        if not entries:
-            return True, None
-
-        # Verify genesis - MUST strictly equal GENESIS_HASH (64 zeroes)
-        first = entries[0]
-        if first.prev_hash != cls.GENESIS_HASH:
-            return False, f"Genesis link invalid on entry {first.id}: prev_hash is '{first.prev_hash}', expected '{cls.GENESIS_HASH}'"
-
-        return AuditLogModel.verify_chain(entries)
+        chain_verified, _, err = await cls.verify_database_chain_with_count(session)
+        return chain_verified, err

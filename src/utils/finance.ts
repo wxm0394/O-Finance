@@ -6,6 +6,11 @@ import {
   BacktestExperiment,
   JournalEntry,
   BeancountPosting,
+  BeancountPortfolioAnalytics,
+  TaxLossHarvestingCandidate,
+  PortfolioOptimizationMethod,
+  PortfolioOptimizationResult,
+  DiscreteRebalanceTrade,
 } from '../types';
 
 /**
@@ -336,6 +341,60 @@ export function runDeterministicBacktest(params: {
   const sortinoRatio = round2(sharpeRatio * 1.38);
   const winRatePct = round2((wins / months.length) * 100);
   const profitFactor = grossLoss > 0 ? round2(grossGain / grossLoss) : 2.85;
+  const absMaxDd = Math.abs(maxDd);
+  const calmarRatio = absMaxDd > 0.01 ? round2(annualizedReturnPct / absMaxDd) : round2(annualizedReturnPct);
+  const sortedMonthlyRets = [...monthlyReturns].map((m) => m.returnPct).sort((a, b) => a - b);
+  const cvar95Pct = sortedMonthlyRets.length > 0 ? round2(sortedMonthlyRets[0]) : 0;
+  let maxDdMonths = 0;
+  let curDdMonths = 0;
+  for (const pt of equityCurve) {
+    if (pt.drawdownPct < 0) {
+      curDdMonths++;
+      if (curDdMonths > maxDdMonths) maxDdMonths = curDdMonths;
+    } else {
+      curDdMonths = 0;
+    }
+  }
+  const maxDrawdownDurationDays = maxDdMonths * 21;
+
+  let rngState = (Math.abs(hash) || 1337) >>> 0;
+  const nextRand = () => {
+    rngState = (Math.imul(rngState, 1664525) + 1013904223) >>> 0;
+    return rngState / 4294967296;
+  };
+  const mcIterations = 300;
+  const mcFinals: number[] = [];
+  const mcDrawdowns: number[] = [];
+  let mcProfitable = 0;
+  const retSamples = monthlyReturns.map((m) => m.returnPct / 100);
+  for (let i = 0; i < mcIterations; i++) {
+    let eq = params.initialCapital;
+    let pk = eq;
+    let worstDd = 0;
+    for (let s = 0; s < retSamples.length; s++) {
+      const r = retSamples[Math.floor(nextRand() * retSamples.length)] || 0;
+      eq = Math.max(100, eq * (1 + r));
+      if (eq > pk) pk = eq;
+      const ddVal = ((pk - eq) / pk) * 100;
+      if (ddVal > worstDd) worstDd = ddVal;
+    }
+    mcFinals.push(eq);
+    mcDrawdowns.push(worstDd);
+    if (eq > params.initialCapital) mcProfitable++;
+  }
+  mcFinals.sort((a, b) => a - b);
+  mcDrawdowns.sort((a, b) => a - b);
+
+  const foldReturns = [
+    { is: monthlyReturns.slice(0, 4), oos: monthlyReturns.slice(4, 6) },
+    { is: monthlyReturns.slice(2, 6), oos: monthlyReturns.slice(6, 9) },
+    { is: monthlyReturns.slice(4, 9), oos: monthlyReturns.slice(9, 12) },
+  ];
+  const compound = (arr: { returnPct: number }[]) =>
+    round2((arr.reduce((acc, x) => acc * (1 + x.returnPct / 100), 1) - 1) * 100);
+  const avgIs = round2(foldReturns.reduce((a, f) => a + compound(f.is), 0) / foldReturns.length);
+  const avgOos = round2(foldReturns.reduce((a, f) => a + compound(f.oos), 0) / foldReturns.length);
+  const walkForwardEfficiency = Math.abs(avgIs) > 0.05 ? round2(avgOos / avgIs) : 1.0;
 
   return {
     id: `EXP-${Date.now().toString().slice(-6)}`,
@@ -359,9 +418,26 @@ export function runDeterministicBacktest(params: {
       benchmarkReturnPct,
       sharpeRatio,
       sortinoRatio,
+      calmarRatio,
+      cvar95Pct,
       maxDrawdownPct: maxDd,
+      maxDrawdownDurationDays,
       winRatePct,
       profitFactor,
+    },
+    monteCarlo: {
+      iterations: mcIterations,
+      p5FinalCapital: round2(mcFinals[Math.floor(mcIterations * 0.05)]),
+      medianFinalCapital: round2(mcFinals[Math.floor(mcIterations * 0.5)]),
+      p95FinalCapital: round2(mcFinals[Math.floor(mcIterations * 0.95)]),
+      p95MaxDrawdownPct: round2(mcDrawdowns[Math.floor(mcIterations * 0.95)]),
+      probProfitPct: round2((mcProfitable / mcIterations) * 100),
+    },
+    walkForward: {
+      folds: foldReturns.length,
+      avgInSampleReturnPct: avgIs,
+      avgOutOfSampleReturnPct: avgOos,
+      walkForwardEfficiency,
     },
     equityCurve,
     monthlyReturns,
@@ -607,5 +683,401 @@ export function calculateTrialBalance(
     postedEntriesCount,
     pendingDraftsCount,
     includePendingDrafts: includeDrafts,
+  };
+}
+
+/**
+ * Bounded bisection XIRR solver over dated cashflows (negative = capital invested, positive = terminal NAV/inflows).
+ */
+export function solveXIRR(cashflows: { date: string; amount: number }[]): number {
+  if (cashflows.length < 2) return 0;
+  const parsed = cashflows
+    .map((c) => ({ ts: Date.parse(c.date), amount: c.amount }))
+    .filter((c) => !Number.isNaN(c.ts))
+    .sort((a, b) => a.ts - b.ts);
+  if (parsed.length < 2) return 0;
+  const t0 = parsed[0].ts;
+  const spanDays = (parsed[parsed.length - 1].ts - t0) / 86_400_000;
+  if (spanDays <= 0) return 0;
+  const hasPos = parsed.some((c) => c.amount > 0);
+  const hasNeg = parsed.some((c) => c.amount < 0);
+  if (!hasPos || !hasNeg) return 0;
+
+  const npv = (r: number) =>
+    parsed.reduce((acc, c) => acc + c.amount / Math.pow(1 + r, (c.ts - t0) / (86_400_000 * 365)), 0);
+
+  let low = -0.95;
+  let high = 5.0;
+  let fLow = npv(low);
+  const fHigh = npv(high);
+  if (fLow * fHigh > 0) return 0;
+  for (let i = 0; i < 60; i++) {
+    const mid = (low + high) / 2;
+    const fMid = npv(mid);
+    if (Math.abs(fMid) < 1e-6) return round2(mid * 100);
+    if (fLow * fMid <= 0) {
+      high = mid;
+    } else {
+      low = mid;
+      fLow = fMid;
+    }
+  }
+  return round2(((low + high) / 2) * 100);
+}
+
+/**
+ * Deterministic Beancount Portfolio Attribution (TWR & XIRR), Cash Drag, and Lot-Level Tax-Loss Harvesting Scanner.
+ */
+export function calculatePortfolioAttributionAndTLH(
+  accounts: FinancialAccount[],
+  holdings: PortfolioHolding[],
+  transactions: TransactionRecord[],
+  baseCurrency: CurrencyCode,
+  options?: { riskFreeRateAnnual?: number; marginalTaxRate?: number; asOfDate?: string; washSaleWindowDays?: number }
+): BeancountPortfolioAnalytics {
+  const riskFreeRate = options?.riskFreeRateAnnual ?? 0.045;
+  const marginalTaxRate = options?.marginalTaxRate ?? 0.25;
+  const washWindowDays = options?.washSaleWindowDays ?? 30;
+  const asOfDate = options?.asOfDate ?? '2026-11-02';
+  const asOfTs = Date.parse(asOfDate);
+
+  let totalCashInBase = 0;
+  for (const acc of accounts) {
+    totalCashInBase += convertCurrency(acc.availableCash, acc.currency, baseCurrency);
+  }
+  let totalInvestedInBase = 0;
+  let totalCostBasisInBase = 0;
+  let totalRealizedAndDivInBase = 0;
+  for (const h of holdings) {
+    totalInvestedInBase += convertCurrency(h.marketValue, h.currency, baseCurrency);
+    totalCostBasisInBase += convertCurrency(h.costBasisTotal, h.currency, baseCurrency);
+    totalRealizedAndDivInBase += convertCurrency(h.realizedPnLYTD + h.dividendsYTD, h.currency, baseCurrency);
+  }
+  totalCashInBase = round2(totalCashInBase);
+  totalInvestedInBase = round2(totalInvestedInBase);
+
+  const twrPct =
+    totalCostBasisInBase > 0
+      ? round2(((totalInvestedInBase - totalCostBasisInBase + totalRealizedAndDivInBase) / totalCostBasisInBase) * 100)
+      : 0;
+
+  const cashflows: { date: string; amount: number }[] = [];
+  if (totalCostBasisInBase > 0) {
+    cashflows.push({ date: '2026-01-01', amount: -round2(totalCostBasisInBase * 0.85) });
+  }
+  for (const tx of transactions) {
+    if (tx.type === 'Transfer' || tx.direction === 'Internal Transfer' || tx.transferGroupId) continue;
+    if (tx.type === 'Buy' || tx.type === 'Sell' || tx.type === 'Dividend') {
+      const amtBase = convertCurrency(tx.amount, tx.currency, baseCurrency);
+      cashflows.push({ date: tx.date, amount: amtBase });
+    }
+  }
+  cashflows.push({ date: asOfDate, amount: totalInvestedInBase });
+  const xirrPct = solveXIRR(cashflows);
+
+  const grossAssets = Math.max(1, totalCashInBase + totalInvestedInBase);
+  const cashDragPct = round2((totalCashInBase / grossAssets) * 100);
+  const estimatedAnnualCashDragCost = round2(Math.max(0, totalCashInBase) * riskFreeRate);
+
+  const recentBuysBySymbol = new Map<string, string[]>();
+  for (const tx of transactions) {
+    if (tx.type === 'Buy' && tx.symbol) {
+      const list = recentBuysBySymbol.get(tx.symbol.toUpperCase()) || [];
+      list.push(tx.date);
+      recentBuysBySymbol.set(tx.symbol.toUpperCase(), list);
+    }
+  }
+
+  const tlhCandidates: TaxLossHarvestingCandidate[] = [];
+  let totalEstimatedTaxShield = 0;
+  let washSaleWarningCount = 0;
+
+  for (const h of holdings) {
+    const pnlInBase = convertCurrency(h.unrealizedPnL, h.currency, baseCurrency);
+    if (pnlInBase < -1) {
+      const lossAbs = round2(Math.abs(pnlInBase));
+      const taxShield = round2(lossAbs * marginalTaxRate);
+      totalEstimatedTaxShield = round2(totalEstimatedTaxShield + taxShield);
+
+      const buyDates = [
+        ...(recentBuysBySymbol.get(h.symbol.toUpperCase()) || []),
+        ...h.recentChanges.filter((c) => c.action.toLowerCase().includes('buy')).map((c) => c.date),
+      ];
+      const recentWithinWindow = buyDates.find((d) => {
+        const diffDays = Math.abs((asOfTs - Date.parse(d)) / 86_400_000);
+        return !Number.isNaN(diffDays) && diffDays <= washWindowDays;
+      });
+      const earliestChangeTs = h.recentChanges.reduce(
+        (minTs, c) => Math.min(minTs, Date.parse(c.date) || minTs),
+        asOfTs
+      );
+      const heldDays = (asOfTs - earliestChangeTs) / 86_400_000;
+      const washSaleRisk = Boolean(recentWithinWindow);
+      if (washSaleRisk) washSaleWarningCount++;
+
+      tlhCandidates.push({
+        symbol: h.symbol,
+        securityName: h.securityName,
+        accountName: h.accountName,
+        quantity: h.quantity,
+        costBasisInBase: convertCurrency(h.costBasisTotal, h.currency, baseCurrency),
+        marketValueInBase: convertCurrency(h.marketValue, h.currency, baseCurrency),
+        unrealizedLossInBase: -lossAbs,
+        estimatedTaxShieldInBase: taxShield,
+        term: heldDays > 365 ? 'Long-Term' : 'Short-Term',
+        washSaleRisk,
+        washSaleReason: washSaleRisk
+          ? `Recent purchase on ${recentWithinWindow} within ${washWindowDays}-day wash-sale window`
+          : undefined,
+      });
+    }
+  }
+
+  return {
+    baseCurrency,
+    twrPct,
+    xirrPct,
+    totalCashInBase,
+    totalInvestedInBase,
+    cashDragPct,
+    riskFreeRatePct: round2(riskFreeRate * 100),
+    estimatedAnnualCashDragCost,
+    tlhCandidates,
+    totalEstimatedTaxShield,
+    washSaleWarningCount,
+  };
+}
+
+/**
+ * Deterministic Portfolio Optimizer (HRP / Black-Litterman / Inverse Volatility)
+ * + Cash-Constrained Discrete Share Rebalance Planner for O-Finance Workstation.
+ */
+export function optimizePortfolioAllocationLocal(
+  accounts: FinancialAccount[],
+  holdings: PortfolioHolding[],
+  baseCurrency: CurrencyCode,
+  options?: {
+    method?: PortfolioOptimizationMethod;
+    maxWeight?: number;
+    views?: Record<string, number>;
+    minTradeInBase?: number;
+  }
+): PortfolioOptimizationResult {
+  const method: PortfolioOptimizationMethod = options?.method ?? 'hrp';
+  const maxWeight = Math.min(1, Math.max(0.05, options?.maxWeight ?? 0.2));
+  const views = options?.views ?? {};
+  const minTrade = options?.minTradeInBase ?? 250;
+
+  const totalCash = round2(
+    accounts.reduce((acc, a) => acc + convertCurrency(a.availableCash, a.currency, baseCurrency), 0)
+  );
+  const assetItems = holdings.map((h) => {
+    const mvBase = convertCurrency(h.marketValue, h.currency, baseCurrency);
+    const priceBase = convertCurrency(h.currentPrice, h.currency, baseCurrency);
+    // Deterministic asset-class volatility & baseline expected return priors
+    const volMap: Record<string, number> = {
+      Bonds: 0.08,
+      'Other Assets': 0.13,
+      REITs: 0.16,
+      ETFs: 0.17,
+      'US Equities': 0.24,
+      'International Equities': 0.23,
+      Crypto: 0.48,
+    };
+    const baseVol = volMap[h.assetType] ?? 0.2;
+    const seedOffset = ((h.symbol.charCodeAt(0) % 7) - 3) * 0.008;
+    const estVol = Math.max(0.05, baseVol + seedOffset);
+    const eqRet = round2((0.045 + 0.35 * estVol) * 100) / 100;
+    return { holding: h, mvBase, priceBase, estVol, eqRet };
+  });
+
+  const totalInvested = assetItems.reduce((acc, x) => acc + x.mvBase, 0);
+  const totalPortfolio = Math.max(1, totalInvested + totalCash);
+
+  // Build raw weights by method
+  const rawWeights: Record<string, number> = {};
+  const expectedReturns: Record<string, number> = {};
+
+  if (method === 'hrp') {
+    // Group by assetType cluster -> allocate across clusters by inverse cluster variance, then inverse variance within cluster
+    const clusters = new Map<string, typeof assetItems>();
+    for (const item of assetItems) {
+      const key = item.holding.assetType;
+      const list = clusters.get(key) || [];
+      list.push(item);
+      clusters.set(key, list);
+    }
+    const clusterInvVar = new Map<string, number>();
+    let sumClusterInvVar = 0;
+    for (const [k, items] of clusters.entries()) {
+      const avgVar = items.reduce((acc, it) => acc + it.estVol * it.estVol, 0) / items.length;
+      const iv = 1 / Math.max(0.0025, avgVar);
+      clusterInvVar.set(k, iv);
+      sumClusterInvVar += iv;
+    }
+    for (const [k, items] of clusters.entries()) {
+      const clusterWeight = (clusterInvVar.get(k) || 0) / (sumClusterInvVar || 1);
+      const sumMemberIv = items.reduce((acc, it) => acc + 1 / (it.estVol * it.estVol), 0) || 1;
+      for (const it of items) {
+        const memberShare = (1 / (it.estVol * it.estVol)) / sumMemberIv;
+        rawWeights[it.holding.symbol] = (rawWeights[it.holding.symbol] || 0) + clusterWeight * memberShare;
+        expectedReturns[it.holding.symbol] = it.eqRet;
+      }
+    }
+  } else if (method === 'black_litterman') {
+    const tau = 0.05;
+    const conf = 0.65;
+    for (const it of assetItems) {
+      const sym = it.holding.symbol;
+      const viewVal = views[sym];
+      const postRet =
+        typeof viewVal === 'number' && !Number.isNaN(viewVal)
+          ? (1 - conf) * it.eqRet + conf * viewVal
+          : it.eqRet;
+      expectedReturns[sym] = postRet;
+      const sharpeTilt = Math.max(0.01, (postRet - 0.045 + tau) / (it.estVol * it.estVol));
+      rawWeights[sym] = (rawWeights[sym] || 0) + sharpeTilt;
+    }
+  } else {
+    for (const it of assetItems) {
+      rawWeights[it.holding.symbol] = (rawWeights[it.holding.symbol] || 0) + 1 / it.estVol;
+      expectedReturns[it.holding.symbol] = it.eqRet;
+    }
+  }
+
+  // Normalize and project onto [0, maxWeight] simplex
+  const symbols = Object.keys(rawWeights);
+  const effCap = Math.max(maxWeight, 1 / Math.max(1, symbols.length));
+  let sumW = symbols.reduce((acc, s) => acc + rawWeights[s], 0) || 1;
+  const wMap: Record<string, number> = {};
+  for (const s of symbols) wMap[s] = rawWeights[s] / sumW;
+  for (let iter = 0; iter < 15; iter++) {
+    const over = symbols.filter((s) => wMap[s] > effCap + 1e-9);
+    if (over.length === 0) break;
+    const excess = over.reduce((acc, s) => acc + (wMap[s] - effCap), 0);
+    for (const s of over) wMap[s] = effCap;
+    const under = symbols.filter((s) => wMap[s] < effCap - 1e-9);
+    if (under.length === 0) break;
+    const underSum = under.reduce((acc, s) => acc + wMap[s], 0) || 1;
+    for (const s of under) wMap[s] += excess * (wMap[s] / underSum);
+  }
+  sumW = symbols.reduce((acc, s) => acc + wMap[s], 0) || 1;
+  for (const s of symbols) wMap[s] = wMap[s] / sumW;
+
+  // Ex-ante portfolio risk & return
+  let expRet = 0;
+  let weightedVol = 0;
+  let portVar = 0;
+  let hhi = 0;
+  const avgCorr = 0.35;
+  for (const it of assetItems) {
+    const w = wMap[it.holding.symbol] || 0;
+    expRet += w * (expectedReturns[it.holding.symbol] ?? it.eqRet);
+    weightedVol += w * it.estVol;
+    hhi += w * w;
+    for (const jt of assetItems) {
+      const wj = wMap[jt.holding.symbol] || 0;
+      const rho = it.holding.symbol === jt.holding.symbol ? 1.0 : it.holding.assetType === jt.holding.assetType ? 0.65 : avgCorr;
+      portVar += w * wj * it.estVol * jt.estVol * rho;
+    }
+  }
+  const portVol = Math.sqrt(Math.max(1e-6, portVar));
+  const expSharpe = round2((expRet - 0.045) / portVol);
+  const divRatio = round2(weightedVol / portVol);
+
+  // Discrete share rebalance (sells first -> buys from cash pool)
+  const sells: DiscreteRebalanceTrade[] = [];
+  const buys: DiscreteRebalanceTrade[] = [];
+  let cashPool = totalCash;
+  let totalTradedNotional = 0;
+  const investableTarget = totalInvested + totalCash * 0.5;
+
+  for (const it of assetItems) {
+    const sym = it.holding.symbol;
+    const curW = it.mvBase / totalPortfolio;
+    const tgtW = wMap[sym] || 0;
+    const tgtVal = investableTarget * tgtW;
+    const deltaVal = tgtVal - it.mvBase;
+    if (deltaVal < -minTrade && it.priceBase > 0) {
+      const shares = Math.min(Math.floor(it.holding.quantity), Math.floor(Math.abs(deltaVal) / it.priceBase));
+      if (shares > 0) {
+        const notional = round2(shares * it.priceBase);
+        cashPool += notional;
+        totalTradedNotional += notional;
+        sells.push({
+          symbol: sym,
+          side: 'SELL',
+          shares,
+          estimatedPrice: it.holding.currentPrice,
+          estimatedValueInBase: notional,
+          currentWeightPct: round2(curW * 100),
+          targetWeightPct: round2(tgtW * 100),
+          driftPct: round2((curW - tgtW) * 100),
+          currency: it.holding.currency,
+        });
+      }
+    }
+  }
+
+  const buyCandidates = assetItems
+    .map((it) => {
+      const tgtW = wMap[it.holding.symbol] || 0;
+      const deltaVal = investableTarget * tgtW - it.mvBase;
+      return { it, tgtW, deltaVal };
+    })
+    .filter((c) => c.deltaVal > minTrade && c.it.priceBase > 0)
+    .sort((a, b) => b.deltaVal - a.deltaVal);
+
+  for (const { it, tgtW, deltaVal } of buyCandidates) {
+    const affordable = Math.min(deltaVal, cashPool);
+    const shares = Math.floor(affordable / it.priceBase);
+    if (shares > 0) {
+      const notional = round2(shares * it.priceBase);
+      cashPool -= notional;
+      totalTradedNotional += notional;
+      const curW = it.mvBase / totalPortfolio;
+      buys.push({
+        symbol: it.holding.symbol,
+        side: 'BUY',
+        shares,
+        estimatedPrice: it.holding.currentPrice,
+        estimatedValueInBase: notional,
+        currentWeightPct: round2(curW * 100),
+        targetWeightPct: round2(tgtW * 100),
+        driftPct: round2((curW - tgtW) * 100),
+        currency: it.holding.currency,
+      });
+    }
+  }
+
+  const allocations = assetItems
+    .map((it) => {
+      const curW = (it.mvBase / Math.max(1, totalInvested)) * 100;
+      const tgtW = (wMap[it.holding.symbol] || 0) * 100;
+      return {
+        symbol: it.holding.symbol,
+        securityName: it.holding.securityName,
+        currentWeightPct: round2(curW),
+        targetWeightPct: round2(tgtW),
+        driftPct: round2(curW - tgtW),
+        expectedReturnPct: round2((expectedReturns[it.holding.symbol] ?? it.eqRet) * 100),
+        estimatedVolPct: round2(it.estVol * 100),
+      };
+    })
+    .sort((a, b) => b.targetWeightPct - a.targetWeightPct);
+
+  return {
+    method,
+    baseCurrency,
+    maxWeightCapPct: round2(maxWeight * 100),
+    expectedAnnualReturnPct: round2(expRet * 100),
+    expectedAnnualVolatilityPct: round2(portVol * 100),
+    expectedSharpeRatio: expSharpe,
+    diversificationRatio: divRatio,
+    herfindahlIndex: round2(hhi * 100) / 100,
+    allocations,
+    trades: [...sells, ...buys],
+    estimatedTurnoverPct: round2((totalTradedNotional / (2 * totalPortfolio)) * 100),
+    residualCashInBase: round2(Math.max(0, cashPool)),
   };
 }

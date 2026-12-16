@@ -10,12 +10,14 @@ from contextlib import asynccontextmanager
 from typing import AsyncGenerator
 from fastapi import FastAPI, Request, status
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
 
 from app.core.config import settings
 from app.core.security_middleware import SecurityHardeningMiddleware
 from app.core.database import get_engine
+from app.core.http_client import close_shared_http_client
 from app.api.v1.router import api_v1_router
 from app.schemas.health import HealthCheckDto
 from app.services.health_service import HealthService
@@ -37,6 +39,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         settings.app_host,
         settings.app_port,
     )
+    # Ensure local API authentication token is initialized in non-test environments
+    effective_token = settings.get_effective_api_token()
+    if effective_token:
+        logger.info("API Bearer authentication enforced for all /api/v1/* endpoints.")
+
     # Initialize database engine and ensure tables exist (desktop offline-first mode)
     engine = get_engine()
     if engine is not None:
@@ -49,7 +56,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         except Exception as e:
             logger.warning(f"Database initialization warning: {e}")
     yield
-    # Cleanup database engine pools
+    # Cleanup shared HTTP pool & database engine pools
+    await close_shared_http_client()
     engine = get_engine()
     if engine is not None:
         logger.info("Disposing async database connection pool...")
@@ -68,19 +76,23 @@ app = FastAPI(
     lifespan=lifespan,
     docs_url=None if settings.app_env == "production" else "/docs",
     redoc_url=None if settings.app_env == "production" else "/redoc",
+    openapi_url=None if settings.app_env == "production" else "/openapi.json",
 )
 
 
 # Defensive Security Hardening (optional private-cloud auth + security headers)
 app.add_middleware(SecurityHardeningMiddleware)
 
-# CORS configuration
+# GZip response compression for large JSON/ledger payloads & static assets
+app.add_middleware(GZipMiddleware, minimum_size=1000)
+
+# CORS configuration (Bearer/Header token auth only; ambient cookies disabled)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origins,
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "X-OFinance-Token", "X-OFinance-Client"],
 )
 
 

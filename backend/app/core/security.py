@@ -17,7 +17,11 @@ Enforces 10 Constitutional Financial Invariants:
 10. Strict Demo / Production Isolation: Demo state never touches live DB.
 """
 
+import ipaddress
+import socket
+from pathlib import Path
 from typing import Dict, List, Literal, Optional, Set
+from urllib.parse import urlparse
 from pydantic import BaseModel, Field
 
 
@@ -92,14 +96,7 @@ class SecurityGuard:
             "read_accounts",
             "read_holdings",
             "verify_double_entry_balance",
-        },
-        "portfolio_analysis": {
-            "query_holdings",
-            "query_portfolio_breakdown",
-            "calculate_unrealized_pnl",
-            "compute_dividend_projections",
-            "check_concentration_exposure",
-            "read_holdings",
+            "compute_beancount_analytics",
         },
         "portfolio_analysis": {
             "query_holdings",
@@ -109,6 +106,8 @@ class SecurityGuard:
             "check_concentration_exposure",
             "read_holdings",
             "fetch_horizon_briefing",
+            "optimize_portfolio_allocation",
+            "compute_beancount_analytics",
         },
         "research": {
             "query_watchlist",
@@ -122,6 +121,7 @@ class SecurityGuard:
             "query_ohlcv_history",
             "compute_performance_ratios",
             "export_experiment_metrics",
+            "optimize_portfolio_allocation",
         },
         "audit": {
             "query_audit_stream",
@@ -129,6 +129,7 @@ class SecurityGuard:
             "inspect_permission_matrix",
             "audit_unmatched_transactions",
             "verify_double_entry_balance",
+            "compute_beancount_analytics",
         },
         "risk_analysis": {
             "compute_value_at_risk",
@@ -136,6 +137,8 @@ class SecurityGuard:
             "analyze_counterparty_exposure",
             "detect_volatility_anomaly",
             "calculate_risk_metrics",
+            "optimize_portfolio_allocation",
+            "compute_beancount_analytics",
         },
     }
 
@@ -180,6 +183,8 @@ class SecurityGuard:
         "verify_double_entry_balance",
         "calculate_risk_metrics",
         "fetch_horizon_briefing",
+        "optimize_portfolio_allocation",
+        "compute_beancount_analytics",
     }
 
     @classmethod
@@ -402,3 +407,204 @@ class SecurityGuard:
                 sanitized[k] = v
 
         return sanitized
+
+
+_METADATA_HOSTNAMES: Set[str] = {
+    "169.254.169.254",
+    "metadata.google.internal",
+    "metadata",
+    "100.100.100.200",
+    "fd00:ec2::254",
+}
+
+_LOOPBACK_HOSTNAMES: Set[str] = {"127.0.0.1", "localhost", "::1"}
+
+_DISALLOWED_SYSTEM_PREFIXES = (
+    "/etc",
+    "/proc",
+    "/sys",
+    "/dev",
+    "/bin",
+    "/sbin",
+    "/usr",
+    "/boot",
+    "/root",
+)
+
+
+_FAKE_IP_PROXY_NET = ipaddress.ip_network("198.18.0.0/15")
+
+
+def _is_ip_disallowed(
+    ip_obj: ipaddress._BaseAddress,
+    *,
+    allow_loopback: bool,
+    allow_fake_ip_proxy: bool = False,
+) -> bool:
+    if allow_fake_ip_proxy and isinstance(ip_obj, ipaddress.IPv4Address) and ip_obj in _FAKE_IP_PROXY_NET:
+        return False
+    if ip_obj.is_link_local or ip_obj.is_multicast or ip_obj.is_reserved or ip_obj.is_unspecified:
+        return True
+    if ip_obj.is_loopback:
+        return not allow_loopback
+    if ip_obj.is_private:
+        return True
+    return False
+
+
+def validate_outbound_url(url: str, *, allow_loopback: bool = False) -> str:
+    """
+    Validates an outbound HTTP/HTTPS URL against SSRF risks:
+    - Only http/https schemes allowed; embedded credentials forbidden.
+    - Blocks cloud metadata endpoints and link-local/private/reserved IPs.
+    - Blocks loopback unless explicitly allowed (e.g., Local Ollama without cloud secrets).
+    """
+    if not url or not isinstance(url, str):
+        raise SecurityPolicyException("SSRF_BLOCKED: Empty or invalid outbound URL.")
+
+    clean_url = url.strip()
+    parsed = urlparse(clean_url)
+    if parsed.scheme.lower() not in ("http", "https"):
+        raise SecurityPolicyException(
+            f"SSRF_BLOCKED: Disallowed URL scheme '{parsed.scheme}'. Only http/https supported."
+        )
+    if parsed.username or parsed.password:
+        raise SecurityPolicyException("SSRF_BLOCKED: Embedded URL credentials are prohibited.")
+
+    hostname = (parsed.hostname or "").strip().lower()
+    if not hostname:
+        raise SecurityPolicyException("SSRF_BLOCKED: Missing hostname in outbound URL.")
+    if hostname in _METADATA_HOSTNAMES:
+        raise SecurityPolicyException(
+            f"SSRF_BLOCKED: Access to metadata host '{hostname}' is strictly prohibited."
+        )
+
+    # Check literal IP first
+    try:
+        ip_literal = ipaddress.ip_address(hostname)
+        if _is_ip_disallowed(ip_literal, allow_loopback=allow_loopback):
+            raise SecurityPolicyException(
+                f"SSRF_BLOCKED: Disallowed target IP address '{hostname}'."
+            )
+        return clean_url
+    except ValueError:
+        pass
+
+    # Hostname is not an IP literal
+    if hostname in _LOOPBACK_HOSTNAMES and not allow_loopback:
+        raise SecurityPolicyException(
+            f"SSRF_BLOCKED: Loopback target '{hostname}' is not permitted for this operation."
+        )
+
+    # Resolve DNS if available and verify all resolved addresses
+    try:
+        addr_info = socket.getaddrinfo(hostname, None)
+        for entry in addr_info:
+            ip_str = entry[4][0]
+            # Strip IPv6 zone index if present
+            ip_str = ip_str.split("%", 1)[0]
+            ip_obj = ipaddress.ip_address(ip_str)
+            if _is_ip_disallowed(ip_obj, allow_loopback=allow_loopback, allow_fake_ip_proxy=True):
+                raise SecurityPolicyException(
+                    f"SSRF_BLOCKED: Host '{hostname}' resolved to disallowed IP '{ip_str}'."
+                )
+    except socket.gaierror:
+        # DNS unreachable (e.g., offline environment); literal & hostname rules already enforced.
+        pass
+
+    return clean_url
+
+
+def is_same_origin_base_url(candidate_url: str, configured_url: str) -> bool:
+    """Checks whether candidate_url shares scheme, hostname, port, and path prefix with configured_url."""
+    try:
+        cand = urlparse(candidate_url.strip())
+        conf = urlparse(configured_url.strip())
+    except Exception:
+        return False
+
+    cand_scheme = cand.scheme.lower()
+    conf_scheme = conf.scheme.lower()
+    if not cand_scheme or cand_scheme != conf_scheme:
+        return False
+
+    cand_host = (cand.hostname or "").lower()
+    conf_host = (conf.hostname or "").lower()
+    if not cand_host or cand_host != conf_host:
+        return False
+
+    default_port = 443 if cand_scheme == "https" else 80
+    cand_port = cand.port or default_port
+    conf_port = conf.port or default_port
+    if cand_port != conf_port:
+        return False
+
+    cand_path = cand.path.rstrip("/")
+    conf_path = conf.path.rstrip("/")
+    return cand_path == conf_path
+
+
+def validate_ledger_file_path(
+    raw_path: Optional[str],
+    default_path: str,
+    *, 
+    restrict_to_default_dir: bool = True,
+) -> Path:
+    """
+    Validates a Beancount ledger path against path traversal and arbitrary file overwrite.
+    - Rejects null bytes and raw '..' traversal segments.
+    - Requires '.beancount' suffix.
+    - Rejects OS/system directories.
+    - When restrict_to_default_dir=True (all non-test deployments), confines path inside the
+      configured ledger directory.
+    """
+    candidate = (raw_path or default_path or "").strip()
+    if not candidate or "\x00" in candidate:
+        raise SecurityPolicyException("PATH_TRAVERSAL_BLOCKED: Invalid empty or null-byte ledger path.")
+
+    raw_parts = Path(candidate).parts
+    if ".." in raw_parts:
+        raise SecurityPolicyException("PATH_TRAVERSAL_BLOCKED: '..' segments are prohibited in ledger paths.")
+
+    resolved = Path(candidate).expanduser().resolve()
+    if resolved.suffix.lower() != ".beancount":
+        raise SecurityPolicyException(
+            f"PATH_TRAVERSAL_BLOCKED: Ledger path must end with '.beancount' (got '{resolved.name}')."
+        )
+
+    resolved_str = str(resolved)
+    for prefix in _DISALLOWED_SYSTEM_PREFIXES:
+        if resolved_str == prefix or resolved_str.startswith(prefix + "/"):
+            raise SecurityPolicyException(
+                f"PATH_TRAVERSAL_BLOCKED: System path '{resolved_str}' is prohibited."
+            )
+
+    if restrict_to_default_dir:
+        allowed_root = Path(default_path).expanduser().resolve().parent
+        if not resolved.is_relative_to(allowed_root):
+            raise SecurityPolicyException(
+                f"PATH_TRAVERSAL_BLOCKED: Ledger path '{resolved}' is outside permitted ledger directory '{allowed_root}'."
+            )
+
+    return resolved
+
+
+def sanitize_untrusted_prompt_data(
+    text: Optional[str],
+    *,
+    source: str = "external",
+    max_length: int = 4000,
+) -> str:
+    """
+    Isolates untrusted external/ledger text before injecting into LLM prompts.
+    - Strips ASCII control characters (preserving tabs/newlines).
+    - Escapes XML delimiter tags so untrusted text cannot break out of <untrusted_data>.
+    - Truncates to bounded length.
+    """
+    raw = (text or "")[:max_length]
+    cleaned = "".join(
+        ch for ch in raw if ch in ("\n", "\t") or ord(ch) >= 32
+    )
+    safe_source = "".join(ch for ch in source if ch.isalnum() or ch in ("_", "-", ":")) or "external"
+    cleaned = cleaned.replace("<", "&lt;").replace(">", "&gt;")
+    return f'<untrusted_data source="{safe_source}">\n{cleaned}\n</untrusted_data>'

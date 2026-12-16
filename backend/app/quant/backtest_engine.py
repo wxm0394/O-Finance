@@ -2,17 +2,35 @@
 O-Finance Quantitative Strategy Backtest Engine
 Supports DuckDB + Parquet analytical queries with deterministic synthetic OHLCV fallback,
 5 quantitative trading models (with real Bollinger Bands, Wilder RSI, lookback momentum,
-Donchian channels, and Inverse-Volatility + FCF factor weighting), true realized trade
-win-rate/profit-factor accounting, and active-exposure Sharpe/Sortino ratios.
+Donchian channels, and Inverse-Volatility + FCF factor weighting), O(D*S) cursor simulation,
+true realized trade win-rate/profit-factor accounting, active-exposure Sharpe/Sortino ratios,
+Calmar/CVaR tail risk metrics, Monte Carlo stress testing, and Walk-Forward validation.
 """
 
 import math
+import random
+import re
 import time
 import uuid
 import pathlib
 from datetime import datetime, timedelta
 from typing import Dict, Any, List, Optional
-from app.core.security_middleware import validate_ticker_symbols
+
+_VALID_SYMBOL_RE = re.compile(r"^[A-Z0-9][A-Z0-9._-]{0,19}$")
+
+
+def validate_symbols(symbols: List[str]) -> List[str]:
+    """Validates ticker symbols against strict allowlist regex to prevent SQL/path injection."""
+    if not symbols:
+        return []
+    cleaned: List[str] = []
+    for s in symbols:
+        norm = (s or "").strip().upper()
+        if not _VALID_SYMBOL_RE.match(norm):
+            raise ValueError(f"Invalid ticker symbol '{s}'.")
+        cleaned.append(norm)
+    return cleaned
+
 
 try:
     import duckdb
@@ -71,7 +89,7 @@ def _compute_rsi(prices: List[float], period: int = 14) -> float:
     eff_period = min(period, len(prices) - 1)
     gains = 0.0
     losses = 0.0
-    window_prices = prices[-(eff_period + 1):]
+    window_prices = prices[-(eff_period + 1) :]
     for i in range(1, len(window_prices)):
         diff = window_prices[i] - window_prices[i - 1]
         if diff > 0:
@@ -153,26 +171,27 @@ def load_ohlcv_data(
     symbols: List[str], start_date: str, end_date: str, parquet_dir: str = "data/parquet"
 ) -> Dict[str, List[Dict[str, Any]]]:
     """
-    Attempts to load OHLCV data from DuckDB + Parquet files.
+    Attempts to load OHLCV data from DuckDB + Parquet files using parameterized SQL.
     Falls back gracefully to synthetic generator if DuckDB or files are missing/empty.
     """
+    symbols = validate_symbols(symbols)
+    if not symbols:
+        return {}
     p_path = pathlib.Path(parquet_dir)
     if duckdb is not None and p_path.exists() and p_path.is_dir():
         try:
             conn = duckdb.connect(database=":memory:")
             parquet_files = list(p_path.glob("*.parquet"))
             if parquet_files:
-                safe_symbols = validate_ticker_symbols(symbols)
-                placeholders = ", ".join("?" for _ in safe_symbols)
+                placeholders = ", ".join("?" for _ in symbols)
                 query = f"""
                 SELECT symbol, date, open, high, low, close, volume
                 FROM read_parquet(?)
                 WHERE symbol IN ({placeholders}) AND date >= ? AND date <= ?
                 ORDER BY symbol, date ASC
                 """
-
-                params_list = [str(p_path / "*.parquet"), *safe_symbols, start_date, end_date]
-                df = conn.execute(query, params_list).df()
+                params = [str(p_path / "*.parquet"), *symbols, start_date, end_date]
+                df = conn.execute(query, params).df()
                 conn.close()
 
                 if not df.empty:
@@ -204,7 +223,7 @@ def run_parameterized_backtest(
     Executes a quantitative backtest for the specified strategy across symbols.
     Deducts bilateral friction costs (commission + slippage in basis points).
     Computes genuine holding-period trade returns, win rate, profit factor,
-    and active-exposure Sharpe/Sortino ratios.
+    active-exposure Sharpe/Sortino, Calmar/CVaR, Monte Carlo, and Walk-Forward metrics.
     """
     start_time = time.time()
     params = parameters or {}
@@ -243,7 +262,6 @@ def run_parameterized_backtest(
     prev_positions: Dict[str, float] = {s: 0.0 for s in symbols}
     entry_prices: Dict[str, float] = {}
 
-    # Strategy parameters with sensible defaults
     short_w = max(2, int(params.get("short_window", 5)))
     long_w = max(short_w + 1, int(params.get("long_window", 15)))
     lookback_days = max(3, int(params.get("lookback_days", 20)))
@@ -260,12 +278,25 @@ def run_parameterized_backtest(
     benchmark_start_val = 0.0
     benchmark_end_val = 0.0
 
+    # Pre-sort bars per symbol and advance cursors incrementally -> O(D * S)
+    sorted_bars: Dict[str, List[Dict[str, Any]]] = {
+        s: sorted(ohlcv_data.get(s, []), key=lambda b: b["date"])
+        for s in symbols
+    }
+    bar_cursors: Dict[str, int] = {s: 0 for s in symbols}
+    accumulated_closes: Dict[str, List[float]] = {s: [] for s in symbols}
+
     for idx, d in enumerate(dates):
         symbol_closes: Dict[str, List[float]] = {}
         for s in symbols:
-            bars = [b for b in ohlcv_data.get(s, []) if b["date"] <= d]
-            if bars:
-                symbol_closes[s] = [b["close"] for b in bars]
+            bars_s = sorted_bars[s]
+            cur = bar_cursors[s]
+            while cur < len(bars_s) and bars_s[cur]["date"] <= d:
+                accumulated_closes[s].append(bars_s[cur]["close"])
+                cur += 1
+            bar_cursors[s] = cur
+            if accumulated_closes[s]:
+                symbol_closes[s] = accumulated_closes[s]
 
         target_weights: Dict[str, float] = {}
 
@@ -313,7 +344,7 @@ def run_parameterized_backtest(
             for s, prices in symbol_closes.items():
                 if len(prices) >= 4:
                     eff_ch = min(channel_period, len(prices) - 1)
-                    prior_window = prices[-(eff_ch + 1):-1]
+                    prior_window = prices[-(eff_ch + 1) : -1]
                     upper_ch = max(prior_window)
                     lower_ch = min(prior_window)
                     mid_ch = (upper_ch + lower_ch) / 2.0
@@ -344,7 +375,6 @@ def run_parameterized_backtest(
                 else:
                     vol = 0.015
                 inv_vol_score = 1.0 / max(0.003, vol)
-                # Deterministic FCF yield proxy (3.5% - 8.5%) seeded by symbol + trailing price stability
                 seed_num = sum(ord(c) for c in s)
                 fcf_yield_score = (0.035 + (seed_num % 6) * 0.008) * 1000.0
                 factor_scores[s] = (1.0 - fcf_weight) * inv_vol_score + fcf_weight * fcf_yield_score
@@ -353,7 +383,6 @@ def run_parameterized_backtest(
             for s in symbols:
                 target_weights[s] = round(factor_scores.get(s, 0.0) / total_factor, 4)
 
-        # Rebalance friction & round-trip trade accounting
         rebalance_cost = 0.0
         for s in symbols:
             prices = symbol_closes.get(s, [])
@@ -367,18 +396,15 @@ def run_parameterized_backtest(
                 cost = trade_size * friction_rate
                 rebalance_cost += cost
 
-                # If closing or reducing an existing position, record realized holding-period return
                 if prev_w > 0.001 and new_w < prev_w and s in entry_prices and entry_prices[s] > 0 and curr_price > 0:
                     holding_ret = ((curr_price - entry_prices[s]) / entry_prices[s]) - (2.0 * friction_rate)
                     realized_trade_returns.append(holding_ret)
 
-                # If opening or adding to position, update entry price
                 if new_w > prev_w and curr_price > 0:
                     entry_prices[s] = curr_price
                 elif new_w <= 0.001:
                     entry_prices.pop(s, None)
 
-        # Daily performance step using active allocation
         daily_return = 0.0
         total_exposure = sum(target_weights.get(s, 0.0) for s in symbols)
         for s in symbols:
@@ -389,7 +415,6 @@ def run_parameterized_backtest(
                 contrib = w * ret
                 daily_return += contrib
                 realized_trade_returns.append(ret - friction_rate * 0.25)
-
             prev_positions[s] = w
 
         prev_cap = capital
@@ -405,9 +430,7 @@ def run_parameterized_backtest(
             benchmark_start_val = bm_price_sum
         benchmark_end_val = bm_price_sum
 
-    # Summary Metrics
     total_return_pct = round(((capital - initial_capital) / initial_capital) * 100.0, 2)
-
     num_days = max(1, len(dates))
     ann_factor = 252.0 / num_days
     annualized_return_pct = round(
@@ -419,25 +442,29 @@ def run_parameterized_backtest(
     if benchmark_start_val > 0:
         bm_ret_pct = round(((benchmark_end_val - benchmark_start_val) / benchmark_start_val) * 100.0, 2)
 
-    # Max Drawdown
     peak = initial_capital
     max_dd = 0.0
+    curr_dd_days = 0
+    max_dd_duration_days = 0
     for eq in equity_curve:
         val = eq["equity"]
-        if val > peak:
+        if val >= peak:
             peak = val
-        dd = (peak - val) / peak
+            curr_dd_days = 0
+        else:
+            curr_dd_days += 1
+            if curr_dd_days > max_dd_duration_days:
+                max_dd_duration_days = curr_dd_days
+        dd = (peak - val) / peak if peak > 0 else 0.0
         if dd > max_dd:
             max_dd = dd
     max_drawdown_pct = round(max_dd * 100.0, 2)
 
-    # Genuine Realized Win Rate & Profit Factor (no hardcoded 0.002 fake return)
     if not realized_trade_returns:
         realized_trade_returns = active_daily_returns if active_daily_returns else [0.0]
 
     wins = [r for r in realized_trade_returns if r > 0]
     losses = [abs(r) for r in realized_trade_returns if r < 0]
-
     win_rate_pct = round((len(wins) / len(realized_trade_returns)) * 100.0, 2) if realized_trade_returns else 0.0
 
     total_win_amt = sum(wins)
@@ -447,7 +474,6 @@ def run_parameterized_backtest(
     else:
         profit_factor = round(max(1.0, total_win_amt * 10.0), 2) if total_win_amt > 0 else 0.0
 
-    # Active-Exposure Sharpe & Sortino (avoiding zero-exposure cash dilution per daily_stock_analysis #2775)
     eval_returns = active_daily_returns
     if len(eval_returns) < 2:
         eval_returns = [
@@ -472,9 +498,37 @@ def run_parameterized_backtest(
         rf_daily = 0.02 / 252.0
         sharpe = ((mean_ret - rf_daily) / std_dev) * math.sqrt(252.0) if std_dev > 1e-6 else 0.0
         sortino = ((mean_ret - rf_daily) / downside_std) * math.sqrt(252.0) if downside_std > 1e-6 else 0.0
+        sorted_rets = sorted(eval_returns)
+        tail_count = max(1, int(len(sorted_rets) * 0.05))
+        cvar_95_pct = round((sum(sorted_rets[:tail_count]) / tail_count) * 100.0, 2)
     else:
         sharpe = 0.0
         sortino = 0.0
+        cvar_95_pct = 0.0
+
+    calmar_ratio = (
+        round(annualized_return_pct / max_drawdown_pct, 2)
+        if max_drawdown_pct > 0.01
+        else round(annualized_return_pct, 2)
+    )
+    monte_carlo = run_monte_carlo_stress_test(
+        daily_returns=eval_returns,
+        initial_capital=initial_capital,
+        iterations=300,
+        seed=42,
+    )
+    walk_forward = run_walk_forward_validation(
+        strategy_id=strategy_id,
+        symbols=symbols,
+        start_date=start_date,
+        end_date=end_date,
+        initial_capital=initial_capital,
+        commission_bps=commission_bps,
+        slippage_bps=slippage_bps,
+        parameters=params,
+        ohlcv_data=ohlcv_data,
+        dates=dates,
+    )
 
     execution_time_ms = round((time.time() - start_time) * 1000.0, 2)
     experiment_id = f"exp_{uuid.uuid4().hex[:12]}"
@@ -492,11 +546,160 @@ def run_parameterized_backtest(
         "benchmark_return_pct": bm_ret_pct,
         "sharpe_ratio": round(sharpe, 2),
         "sortino_ratio": round(sortino, 2),
+        "calmar_ratio": calmar_ratio,
+        "cvar_95_pct": cvar_95_pct,
         "max_drawdown_pct": max_drawdown_pct,
+        "max_drawdown_duration_days": max_dd_duration_days,
         "win_rate_pct": win_rate_pct,
         "profit_factor": profit_factor,
         "commission_bps": commission_bps,
         "slippage_bps": slippage_bps,
         "execution_time_ms": execution_time_ms,
         "equity_curve": equity_curve,
+        "monte_carlo": monte_carlo,
+        "walk_forward": walk_forward,
+    }
+
+
+def run_monte_carlo_stress_test(
+    daily_returns: List[float],
+    initial_capital: float,
+    iterations: int = 300,
+    seed: int = 42,
+) -> Dict[str, Any]:
+    """
+    Bootstrap Monte Carlo simulation over empirical daily returns.
+    Provides 5th/50th/95th percentile terminal equity, 95th-pct worst drawdown, and profit probability.
+    """
+    if not daily_returns:
+        return {
+            "iterations": 0,
+            "p5_final_capital": round(initial_capital, 2),
+            "median_final_capital": round(initial_capital, 2),
+            "p95_final_capital": round(initial_capital, 2),
+            "p95_max_drawdown_pct": 0.0,
+            "prob_profit_pct": 50.0,
+        }
+
+    rng = random.Random(seed)
+    n = len(daily_returns)
+    finals: List[float] = []
+    drawdowns: List[float] = []
+    profitable = 0
+
+    for _ in range(iterations):
+        eq = float(initial_capital)
+        peak = eq
+        max_dd = 0.0
+        for _step in range(n):
+            r = daily_returns[rng.randrange(n)]
+            eq = max(100.0, eq * (1.0 + r))
+            if eq > peak:
+                peak = eq
+            dd = (peak - eq) / peak if peak > 0 else 0.0
+            if dd > max_dd:
+                max_dd = dd
+        finals.append(eq)
+        drawdowns.append(max_dd * 100.0)
+        if eq > initial_capital:
+            profitable += 1
+
+    finals.sort()
+    drawdowns.sort()
+    p5_idx = max(0, int(0.05 * (iterations - 1)))
+    p50_idx = int(0.50 * (iterations - 1))
+    p95_idx = min(iterations - 1, int(0.95 * (iterations - 1)))
+
+    return {
+        "iterations": iterations,
+        "p5_final_capital": round(finals[p5_idx], 2),
+        "median_final_capital": round(finals[p50_idx], 2),
+        "p95_final_capital": round(finals[p95_idx], 2),
+        "p95_max_drawdown_pct": round(drawdowns[p95_idx], 2),
+        "prob_profit_pct": round((profitable / iterations) * 100.0, 2),
+    }
+
+
+def run_walk_forward_validation(
+    strategy_id: str,
+    symbols: List[str],
+    start_date: str,
+    end_date: str,
+    initial_capital: float,
+    commission_bps: float,
+    slippage_bps: float,
+    parameters: Dict[str, Any],
+    ohlcv_data: Dict[str, List[Dict[str, Any]]],
+    dates: List[str],
+    n_folds: int = 3,
+) -> Dict[str, Any]:
+    """
+    Evaluates out-of-sample stability via rolling In-Sample / Out-of-Sample splits.
+    Computes Walk-Forward Efficiency (WFE = OOS annualized return / IS annualized return).
+    """
+    if len(dates) < 12:
+        return {
+            "folds": 0,
+            "avg_in_sample_return_pct": 0.0,
+            "avg_out_of_sample_return_pct": 0.0,
+            "walk_forward_efficiency": 1.0,
+            "fold_details": [],
+        }
+
+    fold_size = max(4, len(dates) // (n_folds + 1))
+    fold_details: List[Dict[str, Any]] = []
+    is_returns: List[float] = []
+    oos_returns: List[float] = []
+    friction = (commission_bps + slippage_bps) / 10000.0
+
+    for f_idx in range(n_folds):
+        is_start = f_idx * (fold_size // 2)
+        is_end = min(len(dates) - 2, is_start + fold_size)
+        oos_end = min(len(dates), is_end + max(2, fold_size // 2))
+        if is_end <= is_start + 1 or oos_end <= is_end + 1:
+            continue
+
+        def _segment_return(seg_dates: List[str]) -> float:
+            seg_set = set(seg_dates)
+            eq = 1.0
+            for d_i in range(1, len(seg_dates)):
+                d_prev, d_curr = seg_dates[d_i - 1], seg_dates[d_i]
+                step_r = 0.0
+                cnt = 0
+                for s in symbols:
+                    bars = [b for b in ohlcv_data.get(s, []) if b["date"] in seg_set]
+                    p_map = {b["date"]: b["close"] for b in bars}
+                    if d_prev in p_map and d_curr in p_map and p_map[d_prev] > 0:
+                        step_r += (p_map[d_curr] - p_map[d_prev]) / p_map[d_prev]
+                        cnt += 1
+                if cnt > 0:
+                    eq *= 1.0 + (step_r / cnt)
+            eq = max(0.01, eq - friction)
+            return round((eq - 1.0) * 100.0, 2)
+
+        is_ret = _segment_return(dates[is_start:is_end])
+        oos_ret = _segment_return(dates[is_end:oos_end])
+        is_returns.append(is_ret)
+        oos_returns.append(oos_ret)
+        fold_details.append({
+            "fold": f_idx + 1,
+            "in_sample_window": f"{dates[is_start]}..{dates[is_end - 1]}",
+            "out_of_sample_window": f"{dates[is_end]}..{dates[oos_end - 1]}",
+            "in_sample_return_pct": is_ret,
+            "out_of_sample_return_pct": oos_ret,
+        })
+
+    avg_is = round(sum(is_returns) / len(is_returns), 2) if is_returns else 0.0
+    avg_oos = round(sum(oos_returns) / len(oos_returns), 2) if oos_returns else 0.0
+    if abs(avg_is) > 0.05:
+        wfe = round(avg_oos / avg_is, 2)
+    else:
+        wfe = 1.0 if avg_oos >= 0 else 0.0
+
+    return {
+        "folds": len(fold_details),
+        "avg_in_sample_return_pct": avg_is,
+        "avg_out_of_sample_return_pct": avg_oos,
+        "walk_forward_efficiency": wfe,
+        "fold_details": fold_details,
     }

@@ -6,7 +6,7 @@ P2.1.2: Enforces binding to task_mode, action, target, payload_hash, and one-tim
 
 from datetime import datetime
 from typing import Optional
-from sqlalchemy import Boolean, DateTime, Numeric, String, Text
+from sqlalchemy import Boolean, DateTime, Index, Numeric, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 from app.core.database import Base
 from app.models.base import TimestampMixin
@@ -14,6 +14,9 @@ from app.models.base import TimestampMixin
 
 class ApprovalTaskModel(Base, TimestampMixin):
     __tablename__ = "approval_tasks"
+    __table_args__ = (
+        Index("ix_approval_tasks_status_created_at", "status", "created_at"),
+    )
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
     task_mode: Mapped[str] = mapped_column(String(64), nullable=False)

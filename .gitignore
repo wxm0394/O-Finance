@@ -56,6 +56,12 @@ public/assets/aistudio/
 *.beancount.lock
 *.vault.json
 .ofinance_*_vault.json
+.ofinance_api_token
+backend/.ofinance_api_token
+.ofinance_vault.key
+backend/.ofinance_vault.key
+.ofinance_daily_usage.json
+backend/.ofinance_daily_usage.json
 *.db
 
 backend/logs/

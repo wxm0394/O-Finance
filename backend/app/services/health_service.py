@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 import httpx
 from app.core.config import settings
 from app.core.database import check_database_connection
+from app.core.http_client import managed_http_client
 from app.schemas.health import HealthCheckDto, SubsystemStatusDto
 
 
@@ -83,8 +84,8 @@ class HealthService:
         if is_ollama_active:
             try:
                 # Real HTTP ping to local Ollama daemon
-                async with httpx.AsyncClient(timeout=1.0) as client:
-                    resp = await client.get(f"{settings.ollama_base_url}/api/tags")
+                async with managed_http_client(timeout=1.0, follow_redirects=False) as client:
+                    resp = await client.get(f"{settings.ollama_base_url}/api/tags", timeout=1.0)
                     if resp.status_code == 200:
                         ollama_reachable = True
                         ollama_detail = f"Local Ollama daemon reachable at {settings.ollama_base_url}"

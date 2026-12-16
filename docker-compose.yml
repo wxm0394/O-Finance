@@ -7,7 +7,7 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_USER: ofinance_admin
-      POSTGRES_PASSWORD: change_me_local_password
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Please set POSTGRES_PASSWORD in .env}
       POSTGRES_DB: ofinance_core
     ports:
       - "127.0.0.1:5432:5432"
@@ -28,12 +28,14 @@ services:
       postgres:
         condition: service_healthy
     environment:
+      APP_ENV: "production"
       USE_SQLITE_FALLBACK: "false"
-      DATABASE_URL: "postgresql://ofinance_admin:change_me_local_password@postgres:5432/ofinance_core"
-      VITE_API_BASE_URL: "http://localhost:8000"
+      DATABASE_URL: "postgresql+psycopg://ofinance_admin:${POSTGRES_PASSWORD:?Please set POSTGRES_PASSWORD in .env}@postgres:5432/ofinance_core"
+      OFINANCE_API_TOKEN: "${OFINANCE_API_TOKEN:?Please set OFINANCE_API_TOKEN in .env}"
+      VITE_API_BASE_URL: "http://127.0.0.1:8000"
       VITE_DEMO_MODE: "false"
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     volumes:
       - ./ledger:/app/ledger
 

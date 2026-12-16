@@ -4,18 +4,95 @@ Built with pydantic-settings for strict environment variable parsing,
 type validation, and secrets isolation.
 """
 
+import base64
+import hashlib
+import hmac
 import json
 import os
+import secrets
 import sys
 from pathlib import Path
 from typing import List, Literal, Optional
-from pydantic import Field, field_validator
+from pydantic import Field, PrivateAttr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+LOCAL_API_TOKEN_PATH = Path(__file__).parent.parent.parent / ".ofinance_api_token"
+LOCAL_VAULT_KEY_PATH = Path(__file__).parent.parent.parent / ".ofinance_vault.key"
 
 
 # Local vault file for LLM config persistence (desktop restart survival)
 # Only used in non-pytest environments
 LOCAL_LLM_VAULT_PATH = Path(__file__).parent.parent.parent / ".ofinance_llm_vault.json"
+
+
+def _get_or_create_vault_key(key_path: Path = LOCAL_VAULT_KEY_PATH) -> bytes:
+    if key_path.exists():
+        try:
+            raw = key_path.read_text(encoding="utf-8").strip()
+            if raw:
+                return hashlib.sha256(raw.encode("utf-8")).digest()
+        except Exception:
+            pass
+    raw_secret = secrets.token_urlsafe(32)
+    try:
+        with open(key_path, "w", encoding="utf-8") as f:
+            f.write(raw_secret)
+        os.chmod(key_path, 0o600)
+    except Exception:
+        pass
+    return hashlib.sha256(raw_secret.encode("utf-8")).digest()
+
+
+def _xor_ctr_stream(data: bytes, enc_key: bytes, nonce: bytes) -> bytes:
+    out = bytearray(len(data))
+    counter = 0
+    offset = 0
+    while offset < len(data):
+        block = hashlib.sha256(enc_key + nonce + counter.to_bytes(4, "big")).digest()
+        chunk = data[offset : offset + len(block)]
+        for i, b in enumerate(chunk):
+            out[offset + i] = b ^ block[i]
+        offset += len(block)
+        counter += 1
+    return bytes(out)
+
+
+def encrypt_vault_payload(payload: dict, key_path: Path = LOCAL_VAULT_KEY_PATH) -> dict:
+    master_key = _get_or_create_vault_key(key_path)
+    enc_key = hashlib.sha256(b"enc:" + master_key).digest()
+    mac_key = hashlib.sha256(b"mac:" + master_key).digest()
+    nonce = secrets.token_bytes(16)
+    plaintext = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+    ciphertext = _xor_ctr_stream(plaintext, enc_key, nonce)
+    tag = hmac.new(mac_key, nonce + ciphertext, hashlib.sha256).digest()
+    return {
+        "v": 2,
+        "alg": "SHA256-CTR-HMAC",
+        "nonce": base64.b64encode(nonce).decode("ascii"),
+        "ciphertext": base64.b64encode(ciphertext).decode("ascii"),
+        "mac": base64.b64encode(tag).decode("ascii"),
+    }
+
+
+def decrypt_vault_payload(blob: dict, key_path: Path = LOCAL_VAULT_KEY_PATH) -> dict:
+    if not isinstance(blob, dict):
+        return {}
+    if blob.get("v") != 2 or "ciphertext" not in blob:
+        # Legacy plaintext fallback compatibility
+        return blob
+    if not key_path.exists():
+        return {}
+    master_key = _get_or_create_vault_key(key_path)
+    enc_key = hashlib.sha256(b"enc:" + master_key).digest()
+    mac_key = hashlib.sha256(b"mac:" + master_key).digest()
+    nonce = base64.b64decode(blob["nonce"])
+    ciphertext = base64.b64decode(blob["ciphertext"])
+    expected_mac = hmac.new(mac_key, nonce + ciphertext, hashlib.sha256).digest()
+    provided_mac = base64.b64decode(blob["mac"])
+    if not hmac.compare_digest(expected_mac, provided_mac):
+        raise ValueError("Vault integrity MAC verification failed")
+    plaintext = _xor_ctr_stream(ciphertext, enc_key, nonce)
+    return json.loads(plaintext.decode("utf-8"))
 
 
 class Settings(BaseSettings):
@@ -32,13 +109,34 @@ class Settings(BaseSettings):
     )
 
     # Application Runtime
-    app_env: Literal["development", "production", "test"] = Field(
+    app_env: Literal["development", "production", "test", "desktop"] = Field(
         default="development",
         alias="APP_ENV",
     )
     app_host: str = Field(default="127.0.0.1", alias="APP_HOST")
     app_port: int = Field(default=8000, alias="APP_PORT")
     log_level: str = Field(default="INFO", alias="LOG_LEVEL")
+
+    # API Authentication & Integrity Secrets
+    api_auth_token: Optional[str] = Field(
+        default=None,
+        alias="OFINANCE_API_TOKEN",
+    )
+    require_api_auth: bool = Field(
+        default=True,
+        alias="OFINANCE_REQUIRE_AUTH",
+    )
+    snapshot_signing_secret: Optional[str] = Field(
+        default=None,
+        alias="OFINANCE_SNAPSHOT_SECRET",
+    )
+    csv_import_trust_client_confidence: bool = Field(
+        default=False,
+        alias="CSV_IMPORT_TRUST_CLIENT_CONFIDENCE",
+    )
+
+    _ephemeral_api_token: Optional[str] = PrivateAttr(default=None)
+    _ephemeral_snapshot_secret: Optional[str] = PrivateAttr(default=None)
 
     # CORS
     cors_origins_raw: str = Field(
@@ -192,6 +290,40 @@ class Settings(BaseSettings):
         """
         return bool(self.database_url and len(self.database_url.strip()) > 0)
 
+    def get_effective_api_token(self) -> Optional[str]:
+        """
+        Returns configured OFINANCE_API_TOKEN.
+        In non-test environments, if unconfigured, generates and caches a random
+        cryptographic token (persisted only to a 0600 local file).
+        In test environment without OFINANCE_API_TOKEN, returns None so legacy test fixtures work
+        unless a test explicitly configures api_auth_token.
+        """
+        if self.api_auth_token and self.api_auth_token.strip():
+            return self.api_auth_token.strip()
+        if self.app_env == "test":
+            return None
+        if self._ephemeral_api_token is None:
+            token = secrets.token_urlsafe(32)
+            self._ephemeral_api_token = token
+            try:
+                with open(LOCAL_API_TOKEN_PATH, "w", encoding="utf-8") as f:
+                    f.write(token)
+                os.chmod(LOCAL_API_TOKEN_PATH, 0o600)
+            except Exception:
+                pass
+        return self._ephemeral_api_token
+
+    def get_snapshot_hmac_secret(self) -> bytes:
+        """Returns secret key bytes used for signing/verifying portable snapshots."""
+        if self.snapshot_signing_secret and self.snapshot_signing_secret.strip():
+            return self.snapshot_signing_secret.strip().encode("utf-8")
+        token = self.get_effective_api_token()
+        if token:
+            return token.encode("utf-8")
+        if self._ephemeral_snapshot_secret is None:
+            self._ephemeral_snapshot_secret = secrets.token_urlsafe(32)
+        return self._ephemeral_snapshot_secret.encode("utf-8")
+
     @property
     def effective_database_url(self) -> str:
         """
@@ -224,8 +356,9 @@ class Settings(BaseSettings):
         }
         
         try:
-            with open(LOCAL_LLM_VAULT_PATH, "w") as f:
-                json.dump(vault_data, f)
+            encrypted_blob = encrypt_vault_payload(vault_data)
+            with open(LOCAL_LLM_VAULT_PATH, "w", encoding="utf-8") as f:
+                json.dump(encrypted_blob, f)
             os.chmod(LOCAL_LLM_VAULT_PATH, 0o600)
         except Exception:
             pass  # Silent fail for vault persistence
@@ -243,8 +376,9 @@ class Settings(BaseSettings):
             return {}
         
         try:
-            with open(LOCAL_LLM_VAULT_PATH, "r") as f:
-                return json.load(f)
+            with open(LOCAL_LLM_VAULT_PATH, "r", encoding="utf-8") as f:
+                blob = json.load(f)
+            return decrypt_vault_payload(blob)
         except Exception:
             return {}
 

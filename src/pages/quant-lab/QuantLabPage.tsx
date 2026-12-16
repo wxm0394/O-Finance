@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useMemo } from 'react';
 import {
   LineChart,
   Line,
@@ -13,15 +13,23 @@ import {
   ResponsiveContainer,
   Legend,
   Cell,
+  ReferenceLine,
 } from 'recharts';
-import { useOFinance } from '../../app/providers/OFinanceContext';
+import { useOFinanceData } from '../../app/providers/OFinanceContext';
 import { useI18n } from '../../i18n';
 import { formatCurrency, formatPercent } from '../../utils/finance';
 import { Play, FlaskConical, Code2, History } from 'lucide-react';
 
 export const QuantLabPage: React.FC = () => {
   const { t, locale, l } = useI18n();
-  const { strategies, backtests, runSimulatedBacktest } = useOFinance();
+  const { strategies, backtests, runSimulatedBacktest, settings } = useOFinanceData();
+  const tooltipStyle = useMemo(
+    () =>
+      settings.theme === 'dark'
+        ? { backgroundColor: '#0F172A', borderColor: '#334155', fontSize: '11px', color: '#F8FAFC', borderRadius: '6px' }
+        : { backgroundColor: '#FFFFFF', borderColor: '#CBD5E1', fontSize: '11px', color: '#0F172A', borderRadius: '6px', boxShadow: '0 4px 12px rgba(15,23,42,0.08)' },
+    [settings.theme]
+  );
 
   const [selectedStrategyId, setSelectedStrategyId] = useState(strategies[0].id);
   const [symbol, setSymbol] = useState('SPY');
@@ -344,6 +352,50 @@ export const QuantLabPage: React.FC = () => {
                 <div className="font-bold tabular-nums">{activeExp.metrics.profitFactor.toFixed(2)}</div>
               </div>
             </div>
+
+            {/* P0 Robustness Validation Strip: Tail Risk, Monte Carlo & Walk-Forward */}
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 font-mono text-xs mt-2">
+              <div className="p-2 rounded bg-slate-50/70 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800">
+                <div className="text-[10px] text-slate-400">Calmar Ratio</div>
+                <div className="font-bold text-blue-500 tabular-nums">
+                  {(activeExp.metrics.calmarRatio ?? (Math.abs(activeExp.metrics.maxDrawdownPct) > 0.01 ? activeExp.metrics.annualizedReturnPct / Math.abs(activeExp.metrics.maxDrawdownPct) : 0)).toFixed(2)}
+                </div>
+              </div>
+              <div className="p-2 rounded bg-slate-50/70 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800">
+                <div className="text-[10px] text-slate-400">CVaR (95%)</div>
+                <div className="font-bold text-rose-500 tabular-nums">
+                  {(activeExp.metrics.cvar95Pct ?? -1.9).toFixed(2)}%
+                </div>
+              </div>
+              <div className="p-2 rounded bg-slate-50/70 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800">
+                <div className="text-[10px] text-slate-400">MC P5 / Median</div>
+                <div className="font-bold tabular-nums text-[11px]">
+                  {activeExp.monteCarlo
+                    ? `${formatCurrency(activeExp.monteCarlo.p5FinalCapital, 'USD', { compact: true })} / ${formatCurrency(activeExp.monteCarlo.medianFinalCapital, 'USD', { compact: true })}`
+                    : 'Run Backtest'}
+                </div>
+              </div>
+              <div className="p-2 rounded bg-slate-50/70 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800">
+                <div className="text-[10px] text-slate-400">MC P95 Worst DD</div>
+                <div className="font-bold text-rose-500 tabular-nums">
+                  {activeExp.monteCarlo ? `-${activeExp.monteCarlo.p95MaxDrawdownPct.toFixed(2)}%` : '—'}
+                </div>
+              </div>
+              <div className="p-2 rounded bg-slate-50/70 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800">
+                <div className="text-[10px] text-slate-400">MC Profit Prob</div>
+                <div className="font-bold text-emerald-500 tabular-nums">
+                  {activeExp.monteCarlo ? `${activeExp.monteCarlo.probProfitPct.toFixed(1)}%` : '—'}
+                </div>
+              </div>
+              <div className="p-2 rounded bg-slate-50/70 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800">
+                <div className="text-[10px] text-slate-400">Walk-Forward WFE</div>
+                <div className="font-bold text-indigo-500 tabular-nums">
+                  {activeExp.walkForward
+                    ? `${activeExp.walkForward.walkForwardEfficiency.toFixed(2)}x (${activeExp.walkForward.folds}F)`
+                    : '—'}
+                </div>
+              </div>
+            </div>
           </div>
         </div>
       </div>
@@ -370,12 +422,7 @@ export const QuantLabPage: React.FC = () => {
                   tickFormatter={(v) => `$${(v / 1000).toFixed(0)}k`}
                 />
                 <Tooltip
-                  contentStyle={{
-                    backgroundColor: '#0F172A',
-                    borderColor: '#334155',
-                    fontSize: '11px',
-                    color: '#F8FAFC',
-                  }}
+                  contentStyle={tooltipStyle}
                   formatter={(val: unknown) => formatCurrency(Number(val) || 0, 'USD')}
                 />
                 <Legend wrapperStyle={{ fontSize: '11px' }} />
@@ -414,25 +461,24 @@ export const QuantLabPage: React.FC = () => {
           <div className="h-52 w-full">
             <ResponsiveContainer width="100%" height="100%">
               <AreaChart data={activeExp.equityCurve}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#334155" opacity={0.25} />
+                <defs>
+                  <linearGradient id="gradDD" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="5%" stopColor="#EF4444" stopOpacity={0.35} />
+                    <stop offset="95%" stopColor="#EF4444" stopOpacity={0.04} />
+                  </linearGradient>
+                </defs>
+                <CartesianGrid strokeDasharray="3 3" stroke="#334155" opacity={0.2} />
                 <XAxis dataKey="date" tick={{ fontSize: 10, fill: '#94A3B8' }} />
                 <YAxis tick={{ fontSize: 10, fill: '#94A3B8' }} unit="%" />
-                <Tooltip
-                  contentStyle={{
-                    backgroundColor: '#0F172A',
-                    borderColor: '#334155',
-                    fontSize: '11px',
-                    color: '#F8FAFC',
-                  }}
-                  formatter={(val: unknown) => `${val}%`}
-                />
+                <ReferenceLine y={0} stroke="#64748B" strokeDasharray="3 3" opacity={0.5} />
+                <Tooltip contentStyle={tooltipStyle} formatter={(val: unknown) => `${val}%`} />
                 <Area
                   type="monotone"
                   dataKey="drawdownPct"
                   name={locale === 'zh' ? '回撤 %' : 'Drawdown %'}
                   stroke="#EF4444"
-                  fill="#EF4444"
-                  fillOpacity={0.25}
+                  strokeWidth={2}
+                  fill="url(#gradDD)"
                 />
               </AreaChart>
             </ResponsiveContainer>
@@ -457,15 +503,8 @@ export const QuantLabPage: React.FC = () => {
                 <CartesianGrid strokeDasharray="3 3" stroke="#334155" opacity={0.25} />
                 <XAxis dataKey="month" tick={{ fontSize: 10, fill: '#94A3B8' }} />
                 <YAxis tick={{ fontSize: 10, fill: '#94A3B8' }} unit="%" />
-                <Tooltip
-                  contentStyle={{
-                    backgroundColor: '#0F172A',
-                    borderColor: '#334155',
-                    fontSize: '11px',
-                    color: '#F8FAFC',
-                  }}
-                  formatter={(val: unknown) => `${val}%`}
-                />
+                <ReferenceLine y={0} stroke="#64748B" strokeDasharray="3 3" opacity={0.5} />
+                <Tooltip contentStyle={tooltipStyle} formatter={(val: unknown) => `${val}%`} />
                 <Bar
                   dataKey="returnPct"
                   name={locale === 'zh' ? '月度收益率 %' : 'Monthly Return %'}

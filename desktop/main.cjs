@@ -1,8 +1,11 @@
-const { app, BrowserWindow, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, shell } = require('electron');
 const { spawn, execSync } = require('child_process');
+const crypto = require('crypto');
 const http = require('http');
 const net = require('net');
 const path = require('path');
+
+const DESKTOP_API_TOKEN = process.env.OFINANCE_API_TOKEN || crypto.randomBytes(32).toString('hex');
 
 let mainWindow = null;
 let backendProcess = null;
@@ -91,6 +94,11 @@ async function startBackendProcess() {
       cwd: backendDir,
       stdio: 'ignore',
       detached: false,
+      env: {
+        ...process.env,
+        APP_ENV: process.env.APP_ENV || 'desktop',
+        OFINANCE_API_TOKEN: DESKTOP_API_TOKEN,
+      },
     }
   );
 
@@ -187,10 +195,29 @@ function terminateBackendProcess() {
 /**
  * Verify navigation target is strictly localhost loopback
  */
+const ALLOWED_SELFSIGNED_PORTS = new Set(
+  (process.env.OFINANCE_ALLOWED_SELFSIGNED_PORTS || '5055')
+    .split(',')
+    .map((p) => p.trim())
+    .filter(Boolean)
+);
+
 function isLocalhostUrl(targetUrl) {
   try {
     const parsed = new URL(targetUrl);
     return parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost';
+  } catch {
+    return false;
+  }
+}
+
+function isAllowedSelfSignedCertUrl(targetUrl) {
+  try {
+    const parsed = new URL(targetUrl);
+    const isLoopback = parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost';
+    if (!isLoopback || parsed.protocol !== 'https:') return false;
+    const port = parsed.port || '443';
+    return ALLOWED_SELFSIGNED_PORTS.has(port);
   } catch {
     return false;
   }
@@ -232,10 +259,10 @@ function createWindow() {
     return { action: 'deny' };
   });
 
-  // Zero-Terminal Supervisor: Allow self-signed certificates ONLY for 127.0.0.1 / localhost
-  // when opening IBKR SSO login window (https://127.0.0.1:5055). Strictly deny for any external host.
+  // Zero-Terminal Supervisor: Allow self-signed certificates ONLY for loopback HTTPS on whitelisted
+  // gateway ports (default 5055 for IBKR Client Portal). Strictly deny all other ports and hosts.
   app.on('certificate-error', (event, webContents, url, error, certificate, callback) => {
-    if (isLocalhostUrl(url)) {
+    if (isAllowedSelfSignedCertUrl(url)) {
       event.preventDefault();
       callback(true);
     } else {
@@ -271,6 +298,15 @@ async function loadAppContent() {
     console.error('[Desktop Main] Failed to load fallback file:', err.message);
   }
 }
+
+ipcMain.on('ofinance:get-api-token-sync', (event) => {
+  const senderUrl = (event.senderFrame && event.senderFrame.url) || '';
+  if (isLocalhostUrl(senderUrl) || senderUrl.startsWith('file://')) {
+    event.returnValue = DESKTOP_API_TOKEN;
+  } else {
+    event.returnValue = null;
+  }
+});
 
 app.whenReady().then(async () => {
   await startBackendProcess();

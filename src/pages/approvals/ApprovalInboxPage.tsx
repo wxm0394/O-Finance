@@ -1,12 +1,12 @@
 import React, { useState } from 'react';
-import { useOFinance } from '../../app/providers/OFinanceContext';
+import { useOFinanceData } from '../../app/providers/OFinanceContext';
 import { useI18n } from '../../i18n';
 import { ApprovalTask } from '../../types';
 import { formatCurrency } from '../../utils/finance';
 import { CheckCircle2, XCircle, Edit3, Eye, X, ShieldAlert } from 'lucide-react';
 
 export const ApprovalInboxPage: React.FC = () => {
-  const { approvalTasks, decideApprovalTask, appendAuditLog } = useOFinance();
+  const { approvalTasks, decideApprovalTask, appendAuditLog } = useOFinanceData();
   const { t, l } = useI18n();
 
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'Pending' | 'Approved' | 'Rejected'>('ALL');

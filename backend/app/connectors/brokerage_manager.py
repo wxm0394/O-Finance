@@ -474,7 +474,16 @@ async def execute_approved_brokerage_order(
             f"EXECUTION_DENIED: {verification.rejection_reason}"
         )
 
-    # 2. Simulated order execution / What-If check
+    # 2. Invariant #4: Live brokerage execution is permanently disabled; only dry_run What-If allowed
+    if order_payload.get("dry_run") is False:
+        brokerage_manager.log(
+            f"[INVARIANT_4_BLOCKED] Attempted live non-dry-run brokerage execution for {approval_id}."
+        )
+        raise ValueError(
+            "INVARIANT_4_VIOLATION: Live brokerage order execution is permanently blocked at the architecture level; only dry_run simulation is permitted."
+        )
+
+    # 3. Simulated order execution / What-If check
     side = str(order_payload.get("side", "BUY")).upper()
     quantity = float(order_payload.get("quantity", 0))
     price = float(order_payload.get("limit_price") or 100.0)

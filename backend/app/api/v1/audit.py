@@ -4,7 +4,8 @@ Provides cryptographic audit trail retrieval and chain verification.
 """
 
 import json
-from fastapi import APIRouter, Depends
+from typing import Optional
+from fastapi import APIRouter, Depends, Query
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -23,11 +24,17 @@ router = APIRouter(prefix="/audit", tags=["Audit"])
     description="Returns the append-only SHA-256 cryptographic audit trail from the database.",
 )
 async def get_audit_logs(
+    limit: Optional[int] = Query(default=None, ge=1, le=1000, description="Optional page size"),
+    offset: int = Query(default=0, ge=0, description="Optional pagination offset"),
     session: AsyncSession = Depends(get_db_session),
 ) -> list[AuditLogDto]:
     stmt = select(AuditLogModel).order_by(
         AuditLogModel.created_at.asc(), AuditLogModel.id.asc()
     )
+    if offset:
+        stmt = stmt.offset(offset)
+    if limit is not None:
+        stmt = stmt.limit(limit)
     res = await session.execute(stmt)
     entries = res.scalars().all()
 
@@ -67,16 +74,12 @@ async def get_audit_logs(
 async def verify_audit_chain(
     session: AsyncSession = Depends(get_db_session),
 ) -> AuditVerifyResponseDto:
-    chain_verified, verification_message = await AuditService.verify_database_chain(session)
-
-    total_records = 0
-    if chain_verified:
-        stmt = select(AuditLogModel)
-        res = await session.execute(stmt)
-        total_records = len(list(res.scalars().all()))
+    chain_verified, total_records, verification_message = (
+        await AuditService.verify_database_chain_with_count(session)
+    )
 
     return AuditVerifyResponseDto(
         chain_verified=chain_verified,
-        total_records=total_records,
+        total_records=total_records if chain_verified else 0,
         verification_message=verification_message,
     )

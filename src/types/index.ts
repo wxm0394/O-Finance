@@ -208,12 +208,94 @@ export interface BacktestExperiment {
     benchmarkReturnPct: number;
     sharpeRatio: number;
     sortinoRatio: number;
+    calmarRatio?: number;
+    cvar95Pct?: number;
     maxDrawdownPct: number;
+    maxDrawdownDurationDays?: number;
     winRatePct: number;
     profitFactor: number;
   };
+  monteCarlo?: {
+    iterations: number;
+    p5FinalCapital: number;
+    medianFinalCapital: number;
+    p95FinalCapital: number;
+    p95MaxDrawdownPct: number;
+    probProfitPct: number;
+  };
+  walkForward?: {
+    folds: number;
+    avgInSampleReturnPct: number;
+    avgOutOfSampleReturnPct: number;
+    walkForwardEfficiency: number;
+  };
   equityCurve: { date: string; strategyEquity: number; benchmarkEquity: number; drawdownPct: number }[];
   monthlyReturns: { month: string; returnPct: number }[];
+}
+
+export interface TaxLossHarvestingCandidate {
+  symbol: string;
+  securityName: string;
+  accountName: string;
+  quantity: number;
+  costBasisInBase: number;
+  marketValueInBase: number;
+  unrealizedLossInBase: number;
+  estimatedTaxShieldInBase: number;
+  term: 'Short-Term' | 'Long-Term';
+  washSaleRisk: boolean;
+  washSaleReason?: string;
+}
+
+export interface BeancountPortfolioAnalytics {
+  baseCurrency: CurrencyCode;
+  twrPct: number;
+  xirrPct: number;
+  totalCashInBase: number;
+  totalInvestedInBase: number;
+  cashDragPct: number;
+  riskFreeRatePct: number;
+  estimatedAnnualCashDragCost: number;
+  tlhCandidates: TaxLossHarvestingCandidate[];
+  totalEstimatedTaxShield: number;
+  washSaleWarningCount: number;
+}
+
+export type PortfolioOptimizationMethod = 'hrp' | 'black_litterman' | 'inverse_volatility';
+
+export interface DiscreteRebalanceTrade {
+  symbol: string;
+  side: 'BUY' | 'SELL';
+  shares: number;
+  estimatedPrice: number;
+  estimatedValueInBase: number;
+  currentWeightPct: number;
+  targetWeightPct: number;
+  driftPct: number;
+  currency: CurrencyCode;
+}
+
+export interface PortfolioOptimizationResult {
+  method: PortfolioOptimizationMethod;
+  baseCurrency: CurrencyCode;
+  maxWeightCapPct: number;
+  expectedAnnualReturnPct: number;
+  expectedAnnualVolatilityPct: number;
+  expectedSharpeRatio: number;
+  diversificationRatio: number;
+  herfindahlIndex: number;
+  allocations: {
+    symbol: string;
+    securityName: string;
+    currentWeightPct: number;
+    targetWeightPct: number;
+    driftPct: number;
+    expectedReturnPct: number;
+    estimatedVolPct: number;
+  }[];
+  trades: DiscreteRebalanceTrade[];
+  estimatedTurnoverPct: number;
+  residualCashInBase: number;
 }
 
 /**

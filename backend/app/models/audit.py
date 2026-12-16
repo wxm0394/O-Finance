@@ -14,7 +14,7 @@ import json
 import uuid
 from datetime import datetime, timezone
 from typing import Dict, List, Optional, Sequence, Tuple
-from sqlalchemy import String, Text, event
+from sqlalchemy import Index, String, Text, event
 from sqlalchemy.orm import Mapped, mapped_column
 from app.core.database import Base
 from app.core.security import SecurityPolicyException
@@ -49,6 +49,9 @@ def compute_audit_hash(
 
 class AuditLogModel(Base, TimestampMixin):
     __tablename__ = "audit_logs"
+    __table_args__ = (
+        Index("ix_audit_logs_created_at_id", "created_at", "id"),
+    )
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
     category: Mapped[str] = mapped_column(String(64), nullable=False)  # Ledger Mutation, Assistant Execution, Connector Sync, Approval
@@ -110,8 +113,12 @@ class AuditLogModel(Base, TimestampMixin):
     def verify_integrity(self) -> bool:
         """
         Verifies that this entry's verification_hash matches its content.
+        Normalizes naive UTC timestamps returned by SQLite to timezone-aware UTC.
         """
-        now_iso = self.created_at.isoformat() if self.created_at else ""
+        dt = self.created_at
+        if dt is not None and dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        now_iso = dt.isoformat() if dt else ""
         expected = compute_audit_hash(
             prev_hash=self.prev_hash,
             created_at_iso=now_iso,

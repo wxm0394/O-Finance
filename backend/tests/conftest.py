@@ -24,7 +24,11 @@ def reset_settings_env(monkeypatch):
     """
     monkeypatch.setattr(settings, "app_env", "test")
     monkeypatch.setattr(settings, "gemini_api_key", None)
+    monkeypatch.setattr(settings, "llm_api_key", None)
     monkeypatch.setattr(settings, "database_url", None)
+    monkeypatch.setattr(settings, "api_auth_token", None)
+    monkeypatch.setattr(settings, "snapshot_signing_secret", None)
+    monkeypatch.setattr(settings, "csv_import_trust_client_confidence", False)
 
 
 @pytest_asyncio.fixture

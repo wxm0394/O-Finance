@@ -99,8 +99,18 @@ async def get_assistant_tools() -> AssistantToolsDto:
                 "description": "Calculate portfolio risk metrics (VaR, Sharpe, max drawdown, beta).",
                 "source": "domain_quant_engine",
             },
+            {
+                "name": "optimize_portfolio_allocation",
+                "description": "Run deterministic HRP, Black-Litterman, or Inverse-Volatility portfolio optimization and discrete share rebalance planning.",
+                "source": "deterministic_portfolio_optimizer",
+            },
+            {
+                "name": "compute_beancount_analytics",
+                "description": "Compute Beancount TWR, XIRR, Cash Drag, and Lot-level Tax-Loss Harvesting & Wash-Sale diagnostics.",
+                "source": "beancount_analytics_engine",
+            },
         ],
-        total_tools=4,
+        total_tools=6,
     )
 
 

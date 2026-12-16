@@ -4,7 +4,7 @@ Provides Human-In-The-Loop approval task management with audit logging of decisi
 """
 
 from typing import Optional
-from fastapi import APIRouter, Depends, Path, HTTPException, status
+from fastapi import APIRouter, Depends, Path, HTTPException, Query, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -24,11 +24,19 @@ router = APIRouter(prefix="/approvals", tags=["Approvals"])
     description="Returns the list of approval tasks from the database.",
 )
 async def get_approval_tasks(
+    status_filter: Optional[str] = Query(default=None, alias="status", description="Optional status filter"),
+    limit: Optional[int] = Query(default=None, ge=1, le=1000, description="Optional page size"),
+    offset: int = Query(default=0, ge=0, description="Optional pagination offset"),
     session: AsyncSession = Depends(get_db_session),
 ) -> list[ApprovalTaskDto]:
-    stmt = select(ApprovalTaskModel).order_by(
-        ApprovalTaskModel.created_at.asc(), ApprovalTaskModel.id.asc()
-    )
+    stmt = select(ApprovalTaskModel)
+    if status_filter:
+        stmt = stmt.where(ApprovalTaskModel.status == status_filter)
+    stmt = stmt.order_by(ApprovalTaskModel.created_at.asc(), ApprovalTaskModel.id.asc())
+    if offset:
+        stmt = stmt.offset(offset)
+    if limit is not None:
+        stmt = stmt.limit(limit)
     res = await session.execute(stmt)
     tasks = res.scalars().all()
     return [

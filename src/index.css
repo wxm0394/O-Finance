@@ -3,8 +3,8 @@
 
 @layer base {
   :root {
-    --font-display: 'Inter', -apple-system, 'PingFang SC', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif;
-    --font-sans: 'Inter', -apple-system, 'PingFang SC', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif;
+    --font-display: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif;
+    --font-sans: 'Public Sans', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif;
     --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
   }
 
@@ -41,4 +41,15 @@
 
 ::-webkit-scrollbar-thumb:hover {
   background: rgba(148, 163, 184, 0.45);
+}
+
+/* One-click Privacy Mode: blur all monetary/numeric figures across workstation */
+.privacy-blur .tabular-nums {
+  filter: blur(6px);
+  user-select: none;
+  transition: filter 150ms ease;
+}
+
+.privacy-blur .tabular-nums:hover {
+  filter: blur(2px);
 }

@@ -8,8 +8,15 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from app.core.config import settings
-from app.core.security_middleware import sanitize_env_value
+from app.core.security import SecurityPolicyException, validate_outbound_url
 from app.services.audit_service import AuditService
+
+
+def _sanitize_dotenv_value(value: str) -> str:
+    """Sanitizes .env values against newline/control-character and quote injection."""
+    if any(ch in value for ch in ("\r", "\n", "\x00")):
+        raise ValueError("Invalid control character or newline in .env value.")
+    return value.replace("\\", "\\\\").replace('"', '\\"')
 
 logger = logging.getLogger(__name__)
 
@@ -56,13 +63,13 @@ class HorizonManager:
         HORIZON_ENV_PATH.parent.mkdir(parents=True, exist_ok=True)
         HORIZON_CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
 
-        # Build .env lines from global settings
+        # Build .env lines from global settings safely (prevent .env injection)
         env_lines = []
         if settings.active_api_key:
-            env_lines.append('OPENAI_API_KEY="' + sanitize_env_value(settings.active_api_key) + '"\n')
-        env_lines.append('OPENAI_BASE_URL="' + sanitize_env_value(settings.active_base_url) + '"\n')
-        env_lines.append('HTTP_PROXY="' + os.getenv("HTTP_PROXY", "http://127.0.0.1:7897") + '"\n')
-        env_lines.append('HTTPS_PROXY="' + os.getenv("HTTPS_PROXY", "http://127.0.0.1:7897") + '"\n')
+            env_lines.append('OPENAI_API_KEY="' + _sanitize_dotenv_value(settings.active_api_key) + '"\n')
+        env_lines.append('OPENAI_BASE_URL="' + _sanitize_dotenv_value(settings.active_base_url) + '"\n')
+        env_lines.append('HTTP_PROXY="' + _sanitize_dotenv_value(os.getenv("HTTP_PROXY", "http://127.0.0.1:7897")) + '"\n')
+        env_lines.append('HTTPS_PROXY="' + _sanitize_dotenv_value(os.getenv("HTTPS_PROXY", "http://127.0.0.1:7897")) + '"\n')
         # Filter out empty lines
         env_lines = [line for line in env_lines if line.strip()]
 
@@ -177,14 +184,18 @@ class HorizonManager:
             model = data.get("model", settings.active_model or settings.ollama_model or "deepseek-ai/DeepSeek-V3")
 
         http_proxy = data.get("http_proxy", "http://127.0.0.1:7897")
+        if not inherit and base_url:
+            validate_outbound_url(base_url, allow_loopback=False)
+        if http_proxy:
+            validate_outbound_url(http_proxy, allow_loopback=True)
 
-        # 1. Update .env
+        # 1. Update .env safely (prevent .env injection)
         env_lines = []
         if api_key:
-            env_lines.append('OPENAI_API_KEY="' + sanitize_env_value(api_key) + '"\n')
-        env_lines.append('OPENAI_BASE_URL="' + sanitize_env_value(base_url) + '"\n')
-        env_lines.append('HTTP_PROXY="' + sanitize_env_value(http_proxy) + '"\n')
-        env_lines.append('HTTPS_PROXY="' + sanitize_env_value(http_proxy) + '"\n')
+            env_lines.append('OPENAI_API_KEY="' + _sanitize_dotenv_value(api_key) + '"\n')
+        env_lines.append('OPENAI_BASE_URL="' + _sanitize_dotenv_value(base_url) + '"\n')
+        env_lines.append('HTTP_PROXY="' + _sanitize_dotenv_value(http_proxy) + '"\n')
+        env_lines.append('HTTPS_PROXY="' + _sanitize_dotenv_value(http_proxy) + '"\n')
         # Filter out empty lines
         env_lines = [line for line in env_lines if line.strip()]
 

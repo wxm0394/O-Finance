@@ -5,11 +5,17 @@ and cross-storage transactional orchestration.
 Authoritative accounting truth lives in Beancount files (.beancount).
 """
 
+import asyncio
+import copy
+from datetime import datetime, date as date_cls
 from decimal import Decimal, ROUND_HALF_UP
 import fcntl
 import os
 import re
 import subprocess
+import tempfile
+import threading
+import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
 from pydantic import BaseModel, Field, field_validator
@@ -66,6 +72,8 @@ class BeancountBridgeScaffold:
 
     VALID_ROOTS = {"Assets", "Liabilities", "Equity", "Income", "Expenses"}
     ACCOUNT_SUBSEG_REGEX = re.compile(r"^[A-Z0-9][A-Za-z0-9-]*$")
+    _parse_cache_lock = threading.Lock()
+    _parse_cache: Dict[str, Tuple[int, int, Dict[str, Any]]] = {}
 
     @classmethod
     def validate_account_name(cls, account_name: str) -> bool:
@@ -200,6 +208,8 @@ class BeancountBridgeScaffold:
 
             # Atomically replace target file
             os.replace(temp_path, target_path)
+            with cls._parse_cache_lock:
+                cls._parse_cache.pop(str(target_path), None)
 
         finally:
             try:
@@ -283,8 +293,8 @@ class BeancountBridgeScaffold:
                 audit_hash=audit_entry.verification_hash,
             )
 
-            # (d) Atomic file write
-            cls.append_entry_atomic(beancount_file_path, formatted_entry)
+            # (d) Atomic file write (offloaded from event loop)
+            await asyncio.to_thread(cls.append_entry_atomic, beancount_file_path, formatted_entry)
 
             # Commit DB session
             await session.commit()
@@ -311,6 +321,19 @@ class BeancountBridgeScaffold:
                 "entries": [],
                 "balances": {},
             }
+
+        cache_key = str(target_path)
+        try:
+            st = target_path.stat()
+            mtime_ns, size = st.st_mtime_ns, st.st_size
+        except OSError:
+            mtime_ns, size = -1, -1
+
+        if mtime_ns != -1:
+            with cls._parse_cache_lock:
+                cached = cls._parse_cache.get(cache_key)
+                if cached and cached[0] == mtime_ns and cached[1] == size:
+                    return copy.deepcopy(cached[2])
 
         try:
             with open(target_path, "r", encoding="utf-8") as f:
@@ -434,10 +457,66 @@ class BeancountBridgeScaffold:
         for account, currencies in balances.items():
             balances_float[account] = {curr: float(bal) for curr, bal in currencies.items()}
 
-        return {
+        parsed_result = {
             "entries": raw_entries,
             "balances": balances_float,
         }
+        if mtime_ns != -1:
+            with cls._parse_cache_lock:
+                if len(cls._parse_cache) >= 32:
+                    cls._parse_cache.clear()
+                cls._parse_cache[cache_key] = (mtime_ns, size, copy.deepcopy(parsed_result))
+        return parsed_result
+
+    @classmethod
+    def validate_beancount_directives(cls, content: str) -> None:
+        """
+        Rejects dangerous Beancount directives (`plugin` / `include`) in untrusted or
+        imported ledger payloads to prevent arbitrary Python module loading or local file inclusion.
+        """
+        if not content:
+            return
+        for lineno, line in enumerate(content.splitlines(), start=1):
+            stripped = line.strip()
+            if not stripped or stripped.startswith(";") or stripped.startswith("#"):
+                continue
+            if re.match(r"^plugin\b", stripped, re.IGNORECASE):
+                raise BeancountValidationError(
+                    f"Security Violation at line {lineno}: 'plugin' directive is prohibited in ledger payloads."
+                )
+            if re.match(r"^include\b", stripped, re.IGNORECASE):
+                raise BeancountValidationError(
+                    f"Security Violation at line {lineno}: 'include' directive is prohibited in ledger payloads."
+                )
+
+    @classmethod
+    def run_bean_check_text(cls, content: str) -> Dict[str, Any]:
+        """Validates raw Beancount ledger text safely via directive checks and a temp file."""
+        try:
+            cls.validate_beancount_directives(content)
+        except BeancountValidationError as e:
+            return {
+                "valid": False,
+                "errors": [str(e)],
+                "warnings": [],
+                "exit_code": 1,
+                "output": "",
+            }
+
+        tmp_path = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w", suffix=".beancount", delete=False, encoding="utf-8"
+            ) as tmp:
+                tmp.write(content)
+                tmp_path = tmp.name
+            return cls.run_bean_check(tmp_path)
+        finally:
+            if tmp_path and os.path.exists(tmp_path):
+                try:
+                    os.unlink(tmp_path)
+                except Exception:
+                    pass
 
     @classmethod
     def run_bean_check(cls, ledger_path: Union[str, Path]) -> Dict[str, Any]:
@@ -505,38 +584,45 @@ class BeancountBridgeScaffold:
                 "output": "",
             }
 
-        # Basic line syntax checks
+        try:
+            cls.validate_beancount_directives(content)
+        except BeancountValidationError as sec_err:
+            return {
+                "valid": False,
+                "errors": [str(sec_err)],
+                "warnings": warnings,
+                "exit_code": 1,
+                "output": content,
+            }
+
+        posting_pattern = re.compile(r"^[\t ]+([A-Z][A-Za-z0-9:-]+)\s+(-?[\d,.]+)\s+([A-Z]{2,24})(?:\s*;.*)?$")
+        postings = []
         for lineno, line in enumerate(content.splitlines(), start=1):
             stripped = line.strip()
-            if not stripped or stripped.startswith("#"):
+            if not stripped or stripped.startswith("#") or stripped.startswith(";"):
                 continue
-            # Check for lines that look like postings but lack proper format
-            if re.match(r"^\d{4}-\d{2}-\d{2}", stripped) or re.match(r"^\t", stripped):
-                # Looks like a Beancount entry line or posting
-                pass
-
-        posting_pattern = re.compile(r"^(\t+)(.+?)\s+(-?[\d,.]+)\s+([A-Z]{3})")
-        postings = []
-        for line in content.splitlines():
             m = posting_pattern.match(line)
             if m:
-                account = m.group(2).strip()
-                amount_str = m.group(3).replace(",", "")
+                account = m.group(1).strip()
+                amount_str = m.group(2).replace(",", "")
+                currency = m.group(3).strip().upper()
+                if not cls.validate_account_name(account):
+                    errors.append(f"Line {lineno}: Invalid Beancount account name '{account}'")
                 try:
-                    amount = float(amount_str)
-                    postings.append({"account": account, "amount": amount})
-                except ValueError:
-                    warnings.append(f"Line {line}: Could not parse amount")
+                    amount = quantize_amount(amount_str)
+                    postings.append({"account": account, "amount": amount, "currency": currency})
+                except Exception:
+                    warnings.append(f"Line {lineno}: Could not parse amount '{amount_str}'")
 
         if len(postings) < 2:
             errors.append("Fewer than 2 postings found - double-entry balance cannot be verified")
             return {"valid": False, "errors": errors, "warnings": warnings, "exit_code": 1, "output": content}
 
-        # Basic balance check using internal verify_double_entry_balance logic
+        # Multi-currency balance check
         currency_balances: Dict[str, Decimal] = {}
         for p in postings:
-            curr = "CNY"
-            currency_balances[curr] = currency_balances.get(curr, Decimal("0.00")) + Decimal(str(p["amount"]))
+            curr = p["currency"]
+            currency_balances[curr] = currency_balances.get(curr, Decimal("0.00")) + p["amount"]
 
         for curr, total in currency_balances.items():
             if total != Decimal("0.00"):
@@ -593,6 +679,293 @@ class BeancountBridgeScaffold:
                 continue
 
         return result
+
+    @classmethod
+    async def probe_fava_endpoint_async(cls, host: str, port: int, timeout: float = 2.0) -> Dict[str, Any]:
+        """Non-blocking async Fava health probe using shared HTTP connection pool."""
+        import httpx
+        from app.core.http_client import managed_http_client
+
+        urls_to_try = [
+            f"http://{host}:{port}/",
+            f"http://{host}:{port}/fava",
+        ]
+        result: Dict[str, Any] = {
+            "reachable": False,
+            "status_code": None,
+            "response_time_ms": None,
+            "error": None,
+        }
+        async with managed_http_client(timeout=timeout) as client:
+            for url in urls_to_try:
+                try:
+                    start = time.time()
+                    resp = await client.get(url, timeout=timeout)
+                    elapsed_ms = int((time.time() - start) * 1000)
+                    result["reachable"] = True
+                    result["status_code"] = resp.status_code
+                    result["response_time_ms"] = elapsed_ms
+                    return result
+                except (httpx.ConnectError, httpx.TimeoutException) as e:
+                    result["error"] = f"Error probing {url}: {e}"
+                    continue
+                except Exception as e:
+                    result["error"] = f"Unexpected error probing {url}: {e}"
+                    continue
+        return result
+
+    @staticmethod
+    def _solve_xirr(cashflows: List[Tuple[date_cls, float]]) -> float:
+        """
+        Solves Money-Weighted Internal Rate of Return (XIRR %) over dated cashflows
+        via bounded bisection fallback so it always converges cleanly.
+        Negative cashflow = capital invested; positive cashflow = distribution/ending value.
+        """
+        if len(cashflows) < 2:
+            return 0.0
+        cashflows = sorted(cashflows, key=lambda x: x[0])
+        t0 = cashflows[0][0]
+        total_days = (cashflows[-1][0] - t0).days
+        if total_days <= 0:
+            return 0.0
+
+        has_pos = any(cf > 0 for _, cf in cashflows)
+        has_neg = any(cf < 0 for _, cf in cashflows)
+        if not (has_pos and has_neg):
+            return 0.0
+
+        def npv(rate: float) -> float:
+            total = 0.0
+            for d_val, cf in cashflows:
+                years = (d_val - t0).days / 365.0
+                total += cf / ((1.0 + rate) ** years)
+            return total
+
+        low, high = -0.95, 5.0
+        f_low, f_high = npv(low), npv(high)
+        if f_low * f_high > 0:
+            return 0.0
+        for _ in range(60):
+            mid = (low + high) / 2.0
+            f_mid = npv(mid)
+            if abs(f_mid) < 1e-6:
+                return round(mid * 100.0, 2)
+            if f_low * f_mid <= 0:
+                high, f_high = mid, f_mid
+            else:
+                low, f_low = mid, f_mid
+        return round(((low + high) / 2.0) * 100.0, 2)
+
+    @classmethod
+    def compute_twr_xirr_and_cash_drag(
+        cls,
+        ledger_path: Union[str, Path],
+        *, 
+        base_currency: str = "USD",
+        risk_free_rate_annual: float = 0.045,
+    ) -> Dict[str, Any]:
+        """
+        Computes deterministic TWR (Time-Weighted Return), XIRR (Money-Weighted Return),
+        and Cash Drag metrics from real Beancount ledger entries & balances.
+        Internal transfers between Assets:* accounts are excluded from external cashflows.
+        """
+        fx_to_usd = {"USD": 1.0, "GBP": 1.285, "EUR": 1.092, "CNY": 0.14}
+        base_rate = fx_to_usd.get(base_currency.upper(), 1.0)
+
+        def to_base(amt: float, ccy: str) -> float:
+            return (amt * fx_to_usd.get(ccy.upper(), 1.0)) / base_rate
+
+        parsed = cls.parse_ledger_entries_and_balances(ledger_path)
+        balances = parsed.get("balances", {})
+        entries = sorted(parsed.get("entries", []), key=lambda e: e.get("date", ""))
+
+        total_cash = 0.0
+        total_invested = 0.0
+        total_liabilities = 0.0
+
+        for acct, ccys in balances.items():
+            for ccy, amt in ccys.items():
+                val_base = to_base(amt, ccy)
+                if acct.startswith("Assets:"):
+                    if any(k in acct for k in ("Brokerage", "Investments", "Stocks", "ETFs", "Depot")):
+                        if "Cash" in acct:
+                            total_cash += val_base
+                        else:
+                            total_invested += val_base
+                    else:
+                        total_cash += val_base
+                elif acct.startswith("Liabilities:"):
+                    total_liabilities += abs(val_base)
+
+        ending_nav = round(total_cash + total_invested - total_liabilities, 2)
+
+        external_cashflows: List[Tuple[date_cls, float]] = []
+        subperiod_returns: List[float] = []
+        running_nav = 0.0
+
+        for entry in entries:
+            try:
+                edate = datetime.strptime(entry["date"], "%Y-%m-%d").date()
+            except Exception:
+                continue
+            postings = entry.get("postings", [])
+            asset_delta = 0.0
+            has_non_asset = False
+            has_income_or_expense = False
+            for p in postings:
+                acct = p.get("account", "")
+                amt_base = to_base(float(p.get("amount", 0.0)), p.get("currency", "USD"))
+                if acct.startswith("Assets:"):
+                    asset_delta += amt_base
+                else:
+                    has_non_asset = True
+                    if acct.startswith(("Income:", "Expenses:")):
+                        has_income_or_expense = True
+
+            if has_non_asset and abs(asset_delta) > 0.01:
+                if has_income_or_expense and running_nav > 100.0:
+                    subperiod_returns.append(asset_delta / running_nav)
+                running_nav += asset_delta
+                # For XIRR: capital contributed into Assets is negative cashflow
+                if not has_income_or_expense:
+                    external_cashflows.append((edate, -asset_delta))
+
+        if external_cashflows and ending_nav > 0:
+            last_date = max(external_cashflows[-1][0], date_cls.today())
+            xirr_flows = list(external_cashflows) + [(last_date, ending_nav)]
+            xirr_pct = cls._solve_xirr(xirr_flows)
+        else:
+            xirr_pct = 0.0
+
+        twr_factor = 1.0
+        for r in subperiod_returns:
+            twr_factor *= max(0.01, 1.0 + r)
+        twr_pct = round((twr_factor - 1.0) * 100.0, 2)
+
+        gross_assets = max(0.0, total_cash + total_invested)
+        cash_drag_pct = round((total_cash / gross_assets) * 100.0, 2) if gross_assets > 0 else 0.0
+        annual_opportunity_cost = round(max(0.0, total_cash) * risk_free_rate_annual, 2)
+
+        return {
+            "base_currency": base_currency.upper(),
+            "ending_nav": ending_nav,
+            "total_cash": round(total_cash, 2),
+            "total_invested": round(total_invested, 2),
+            "twr_pct": twr_pct,
+            "xirr_pct": xirr_pct,
+            "cash_drag_pct": cash_drag_pct,
+            "risk_free_rate_pct": round(risk_free_rate_annual * 100.0, 2),
+            "estimated_annual_cash_drag_cost": annual_opportunity_cost,
+        }
+
+    @classmethod
+    def analyze_lots_and_tax_loss_harvesting(
+        cls,
+        ledger_path: Union[str, Path],
+        *,
+        market_prices: Optional[Dict[str, float]] = None,
+        wash_sale_window_days: int = 30,
+        marginal_tax_rate: float = 0.25,
+    ) -> Dict[str, Any]:
+        """
+        Scans Beancount lot postings (`QTY SYMBOL {COST CURR}`) and extracts open lots,
+        holding period (Short-Term vs Long-Term), Tax-Loss Harvesting (TLH) candidates,
+        and 30-day Wash-Sale risk flags.
+        """
+        target_path = Path(ledger_path).expanduser().resolve()
+        if not target_path.exists():
+            return {"open_lots": [], "tlh_candidates": [], "wash_sale_warnings": [], "total_estimated_tax_shield": 0.0}
+
+        try:
+            content = target_path.read_text(encoding="utf-8")
+        except Exception:
+            return {"open_lots": [], "tlh_candidates": [], "wash_sale_warnings": [], "total_estimated_tax_shield": 0.0}
+
+        prices = market_prices or {}
+        header_re = re.compile(r"^(\d{4}-\d{2}-\d{2})\s+[\*\!]")
+        lot_re = re.compile(
+            r"^\s+(Assets:[A-Za-z0-9:-]+)\s+(-?[\d,.]+)\s+([A-Z0-9._-]+)\s+\{(-?[\d,.]+)\s+([A-Z]{2,12})(?:,\s*(\d{4}-\d{2}-\d{2}))?\}"
+        )
+
+        open_lots: List[Dict[str, Any]] = []
+        recent_buys_by_symbol: Dict[str, List[Tuple[date_cls, str]]] = {}
+        current_date = date_cls.today()
+        today = date_cls.today()
+
+        for line in content.splitlines():
+            mh = header_re.match(line)
+            if mh:
+                try:
+                    current_date = datetime.strptime(mh.group(1), "%Y-%m-%d").date()
+                except Exception:
+                    pass
+                continue
+            ml = lot_re.match(line)
+            if ml:
+                acct = ml.group(1)
+                qty = float(ml.group(2).replace(",", ""))
+                symbol = ml.group(3).upper()
+                cost_unit = float(ml.group(4).replace(",", ""))
+                ccy = ml.group(5).upper()
+                lot_date_str = ml.group(6) or current_date.isoformat()
+                try:
+                    acq_date = datetime.strptime(lot_date_str, "%Y-%m-%d").date()
+                except Exception:
+                    acq_date = current_date
+
+                if qty > 0:
+                    cur_price = prices.get(symbol, cost_unit)
+                    unrealized = round((cur_price - cost_unit) * qty, 2)
+                    holding_days = max(0, (today - acq_date).days)
+                    lot_info = {
+                        "account": acct,
+                        "symbol": symbol,
+                        "acquisition_date": acq_date.isoformat(),
+                        "quantity": qty,
+                        "cost_basis_per_unit": cost_unit,
+                        "current_price": cur_price,
+                        "currency": ccy,
+                        "unrealized_pnl": unrealized,
+                        "holding_days": holding_days,
+                        "term": "Long-Term" if holding_days > 365 else "Short-Term",
+                    }
+                    open_lots.append(lot_info)
+                    recent_buys_by_symbol.setdefault(symbol, []).append((acq_date, acct))
+
+        tlh_candidates: List[Dict[str, Any]] = []
+        wash_sale_warnings: List[Dict[str, Any]] = []
+        total_tax_shield = 0.0
+
+        for lot in open_lots:
+            if lot["unrealized_pnl"] < -1.0:
+                tax_shield = round(abs(lot["unrealized_pnl"]) * marginal_tax_rate, 2)
+                total_tax_shield += tax_shield
+                acq = datetime.strptime(lot["acquisition_date"], "%Y-%m-%d").date()
+                conflicts = [
+                    {"date": b_dt.isoformat(), "account": b_acct}
+                    for b_dt, b_acct in recent_buys_by_symbol.get(lot["symbol"], [])
+                    if b_acct != lot["account"] and abs((today - b_dt).days) <= wash_sale_window_days
+                ]
+                has_wash_risk = bool(conflicts) or (today - acq).days <= wash_sale_window_days
+                candidate = {
+                    **lot,
+                    "estimated_tax_shield": tax_shield,
+                    "wash_sale_risk": has_wash_risk,
+                }
+                tlh_candidates.append(candidate)
+                if has_wash_risk:
+                    wash_sale_warnings.append({
+                        "symbol": lot["symbol"],
+                        "account": lot["account"],
+                        "reason": f"Recent purchase within {wash_sale_window_days}-day wash-sale window",
+                    })
+
+        return {
+            "open_lots": open_lots,
+            "tlh_candidates": tlh_candidates,
+            "wash_sale_warnings": wash_sale_warnings,
+            "total_estimated_tax_shield": round(total_tax_shield, 2),
+        }
 
 
 BeancountBridge = BeancountBridgeScaffold

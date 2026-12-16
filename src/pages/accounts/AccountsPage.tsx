@@ -1,9 +1,10 @@
 import React, { useState, useEffect } from 'react';
-import { useOFinance } from '../../app/providers/OFinanceContext';
+import { useOFinanceData } from '../../app/providers/OFinanceContext';
 import { useI18n } from '../../i18n';
 import { ConnectorConfig } from '../../types';
 import { convertCurrency, formatCurrency } from '../../utils/finance';
 import { BrokerageService } from '../../services';
+import { ApiClient } from '../../services/api/client';
 import { RefreshCw, Link2, Unlink, ShieldAlert, CheckCircle2, X, Lock, Menu, Settings, Clipboard, AlertCircle, Loader2, Play } from 'lucide-react';
 
 export const AccountsPage: React.FC = () => {
@@ -23,7 +24,8 @@ export const AccountsPage: React.FC = () => {
     toggleConnectorState,
     approvalTasks,
     appendAuditLog,
-  } = useOFinance();
+    showToast,
+  } = useOFinanceData();
 
   const [authModalConnector, setAuthModalConnector] = useState<ConnectorConfig | null>(null);
   const [regionFilter, setRegionFilter] = useState<string>('ALL');
@@ -90,12 +92,14 @@ export const AccountsPage: React.FC = () => {
     dry_run: true,
   });
 
-  const [stagingSuccess, setStagingSuccess] = useState(false);
+  const [isStagingOrder, setIsStagingOrder] = useState(false);
+  const [gatewayBusyAction, setGatewayBusyAction] = useState<string | null>(null);
   const [stagingError, setStagingError] = useState<string | null>(null);
 
-  // Initialize brokerage status from service
+  // Initialize brokerage status from service (skip background polling in Demo Mode or hidden tabs)
   useEffect(() => {
     const fetchStatus = async () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       try {
         const status = await BrokerageService.getStatus();
         setBrokerageStatus({
@@ -122,15 +126,17 @@ export const AccountsPage: React.FC = () => {
       }
     };
     fetchStatus();
-    const interval = setInterval(fetchStatus, 3000);
+    if (ApiClient.isDemoMode) return;
+    const interval = setInterval(fetchStatus, 5000);
     return () => clearInterval(interval);
   }, []);
 
   // Handle gateway control
   const handleGatewayControl = async (action: string) => {
+    setStagingError(null);
+    setGatewayBusyAction(action);
     try {
       await BrokerageService.controlGateway(action);
-      // Refresh status after control action
       const status = await BrokerageService.getStatus();
       setBrokerageStatus({
         gateway_status: status.gateway_status || 'STOPPED',
@@ -151,32 +157,35 @@ export const AccountsPage: React.FC = () => {
         },
         console_logs: status.console_logs || [],
       });
+      showToast(`Gateway command '${action}' completed.`, 'success');
     } catch (e) {
-      setStagingError(
-        e instanceof Error ? e.message : 'Failed to execute gateway control command'
-      );
+      const msg = e instanceof Error ? e.message : 'Failed to execute gateway control command';
+      setStagingError(msg);
+      showToast(msg, 'warning');
     } finally {
-      // Always reset loading/error state to prevent button stuck in loading
-      setStagingError(null);
+      setGatewayBusyAction(null);
     }
   };
 
   // Handle Schwab OAuth auth URL
   const handleSchwabAuthUrl = async () => {
+    setStagingError(null);
     try {
       const result = await BrokerageService.getAuthUrl();
-      // Open auth URL in new tab
-      window.open(result.auth_url || '', '_blank');
+      window.open(result.auth_url || '', '_blank', 'noopener,noreferrer');
     } catch (e) {
-      setStagingError('Failed to generate Schwab auth URL');
+      const msg = 'Failed to generate Schwab auth URL';
+      setStagingError(msg);
+      showToast(msg, 'warning');
     }
   };
 
   // Handle staging order
   const handleStageOrder = async () => {
     setStagingError(null);
+    setIsStagingOrder(true);
     try {
-      await BrokerageService.stageOrder({
+      const res = await BrokerageService.stageOrder({
         broker: stagingOrder.broker,
         account_id: stagingOrder.account_id,
         symbol: stagingOrder.symbol,
@@ -186,40 +195,28 @@ export const AccountsPage: React.FC = () => {
         limit_price: stagingOrder.limit_price,
         dry_run: stagingOrder.dry_run,
       });
-      setStagingSuccess(true);
-      // Reset staging after short delay
-      setTimeout(() => setStagingSuccess(false), 3000);
+      showToast(res.message || `Order draft staged to Approval Inbox (${stagingOrder.symbol}).`, 'success');
     } catch (e) {
-      setStagingError(
-        e instanceof Error ? e.message : 'Failed to stage brokerage order intent'
-      );
+      const msg = e instanceof Error ? e.message : 'Failed to stage brokerage order intent';
+      setStagingError(msg);
+      showToast(msg, 'warning');
     } finally {
-      // Always reset error state to prevent button stuck in error
-      setStagingError(null);
+      setIsStagingOrder(false);
     }
   };
 
   // Handle executing approved order (from approval inbox)
   const handleExecuteApprovedOrder = async (payload: { approval_id: string; order_payload: Record<string, any> }) => {
+    setStagingError(null);
     try {
       await BrokerageService.executeApprovedOrder(payload);
+      showToast(`Approved order ${payload.approval_id} executed (dry-run simulation) & logged.`, 'success');
     } catch (e) {
-      setStagingError(
-        e instanceof Error ? e.message : 'Failed to execute approved order'
-      );
-    } finally {
-      // Always reset error state to prevent button stuck in error
-      setStagingError(null);
+      const msg = e instanceof Error ? e.message : 'Failed to execute approved order';
+      setStagingError(msg);
+      showToast(msg, 'warning');
     }
   };
-
-  // Effect to show success/error toast
-  useEffect(() => {
-    if (stagingSuccess) {
-      // Could show a toast - for now just log
-      setStagingSuccess(false);
-    }
-  }, [stagingSuccess]);
 
   return (
     <div className="space-y-6">
@@ -359,7 +356,7 @@ export const AccountsPage: React.FC = () => {
                     <td className="py-2.5 px-2 font-mono text-[11px] text-slate-500 dark:text-slate-400 whitespace-nowrap">
                       {l(acc.dataFreshness)}
                     </td>
-                    <td className="py-2.5 px-2 font-mono text-[11px] text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                    <td className="sticky right-0 z-10 bg-white dark:bg-[#0F1420] border-l border-slate-100 dark:border-slate-800/80 py-2.5 px-3 text-right font-mono text-[11px] whitespace-nowrap shadow-[-4px_0_6px_rgba(0,0,0,0.04)]">
                       <button
                         type="button"
                         onClick={() => triggerSimulatedSync(acc.institution)}
@@ -392,33 +389,33 @@ export const AccountsPage: React.FC = () => {
           {/* Gateway Control Panel */}
           <div className="bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-700 rounded p-4">
             <h3 className="text-xs font-semibold text-slate-600 dark:text-slate-400 mb-3">Gateway Control</h3>
-            <div className="space-y-2">
+            <div className="flex flex-wrap gap-2">
               <button
                 type="button"
                 onClick={() => handleGatewayControl('start')}
-                disabled={brokerageStatus.gateway_status === 'RUNNING'}
-                className="flex-1 py-1.5 px-2 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium flex items-center gap-1.5"
+                disabled={brokerageStatus.gateway_status === 'RUNNING' || gatewayBusyAction !== null}
+                className="flex-1 min-w-[130px] justify-center py-1.5 px-3 rounded bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-medium flex items-center gap-1.5"
                 aria-label="Start Brokerage Gateway"
               >
-                <Menu className="w-3.5 h-3.5" /> Start Gateway
+                {gatewayBusyAction === 'start' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5" />} Start Gateway
               </button>
               <button
                 type="button"
                 onClick={() => handleGatewayControl('stop')}
-                disabled={brokerageStatus.gateway_status === 'STOPPED'}
-                className="flex-1 py-1.5 px-2 rounded bg-rose-600 hover:bg-rose-500 text-white text-xs font-medium flex items-center gap-1.5"
+                disabled={brokerageStatus.gateway_status === 'STOPPED' || gatewayBusyAction !== null}
+                className="flex-1 min-w-[130px] justify-center py-1.5 px-3 rounded bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white text-xs font-medium flex items-center gap-1.5"
                 aria-label="Stop Brokerage Gateway"
               >
-                <Unlink className="w-3.5 h-3.5" /> Stop Gateway
+                {gatewayBusyAction === 'stop' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Unlink className="w-3.5 h-3.5" />} Stop Gateway
               </button>
               <button
                 type="button"
-                onClick={() => handleGatewayControl('restart')}
-                disabled={brokerageStatus.gateway_status === 'STOPPED'}
-                className="flex-1 py-1.5 px-2 rounded bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium flex items-center gap-1.5"
-                aria-label="Restart Brokerage Gateway"
+                onClick={() => handleGatewayControl('tickle')}
+                disabled={brokerageStatus.gateway_status === 'STOPPED' || gatewayBusyAction !== null}
+                className="flex-1 min-w-[130px] justify-center py-1.5 px-3 rounded bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-medium flex items-center gap-1.5"
+                aria-label="Keepalive Tickle Gateway"
               >
-                <Settings className="w-3.5 h-3.5" /> Restart Gateway
+                {gatewayBusyAction === 'tickle' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />} Keepalive Tickle
               </button>
             </div>
           </div>
@@ -454,13 +451,13 @@ export const AccountsPage: React.FC = () => {
             <div className="grid grid-cols-2 gap-2 text-xs">
               <div>
                 <span className="text-slate-500 dark:text-slate-400 block">Gateway URL</span>
-                <div className="mt-1 font-mono text-slate-300 dark:text-slate-500 overflow-x-auto whitespace-nowrap">
+                <div className="mt-1 font-mono text-slate-800 dark:text-slate-200 overflow-x-auto whitespace-nowrap">
                   {brokerageStatus.ibkr_config.gateway_url}
                 </div>
               </div>
               <div>
                 <span className="text-slate-500 dark:text-slate-400 block">Account ID</span>
-                <div className="mt-1 font-mono text-slate-300 dark:text-slate-500 overflow-x-auto whitespace-nowrap">
+                <div className="mt-1 font-mono text-slate-800 dark:text-slate-200 overflow-x-auto whitespace-nowrap">
                   {brokerageStatus.ibkr_config.account_id}
                 </div>
               </div>
@@ -653,20 +650,17 @@ export const AccountsPage: React.FC = () => {
                   <option value="false">No (real execution if approved)</option>
                 </select>
               </div>
-              <div className="flex gap-2">
+              <div className="flex flex-col sm:flex-row sm:items-center gap-2">
                 <button
                   type="submit"
-                  className="flex-1 py-1.5 px-3 rounded bg-blue-600 hover:bg-blue-500 text-white text-xs font-medium flex items-center gap-1.5"
-                  disabled={!stagingOrder.account_id || !stagingOrder.symbol}
+                  className="flex-1 justify-center py-1.5 px-3 rounded bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-xs font-medium flex items-center gap-1.5"
+                  disabled={isStagingOrder || !stagingOrder.account_id || !stagingOrder.symbol}
                 >
-                  <Loader2 className="w-3 h-3 animate-spin mr-1" />
-                  {stagingOrder.broker === 'IBKR' && brokerageStatus.gateway_status !== 'RUNNING'
-                    ? 'Start gateway first'
-                    : 'Stage Order Intent'
-                  }
+                  {isStagingOrder ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5" />}
+                  <span>{isStagingOrder ? 'Staging Draft...' : 'Stage Order Intent (HITL)'}</span>
                 </button>
                 {stagingError && (
-                  <span className="text-rose-400 text-xs">{stagingError}</span>
+                  <span className="text-rose-500 dark:text-rose-400 text-xs font-mono">{stagingError}</span>
                 )}
               </div>
             </form>

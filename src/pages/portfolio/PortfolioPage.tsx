@@ -1,6 +1,6 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, Cell } from 'recharts';
-import { useOFinanceData } from '../../app/providers/OFinanceContext';
+import { usePreferences, useLedgerData, useGovernance } from '../../app/providers/OFinanceContext';
 import { AssetClass, PortfolioHolding, CurrencyCode, PortfolioOptimizationMethod } from '../../types';
 import {
   calculatePortfolioAttributionAndTLH,
@@ -39,7 +39,9 @@ const DIVIDEND_HISTORY_YTD = [
 
 export const PortfolioPage: React.FC = () => {
   const { t, l, locale } = useI18n();
-  const { accounts, holdings, transactions, wealthSummary, netWorthHistory, baseCurrency, settings, showToast, appendAuditLog } = useOFinanceData();
+  const { baseCurrency, settings, showToast } = usePreferences();
+  const { accounts, holdings, transactions, wealthSummary, netWorthHistory } = useLedgerData();
+  const { appendAuditLog } = useGovernance();
   const tooltipStyle = useMemo(
     () =>
       settings.theme === 'dark'

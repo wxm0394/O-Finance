@@ -1,6 +1,6 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { useOFinanceData } from '../../app/providers/OFinanceContext';
+import { usePreferences, useLedgerData } from '../../app/providers/OFinanceContext';
 import { TransactionRecord, TransactionType } from '../../types';
 import { calculateCashFlowTotals, formatCurrency } from '../../utils/finance';
 import { Search, Link2, Eye, ArrowUpDown, X, BookOpen, RotateCcw } from 'lucide-react';
@@ -23,7 +23,8 @@ const TX_TYPES: TransactionType[] = [
 
 export const TransactionsPage: React.FC = () => {
   const { t, l } = useI18n();
-  const { transactions, journalEntries, baseCurrency } = useOFinanceData();
+  const { baseCurrency } = usePreferences();
+  const { transactions, journalEntries } = useLedgerData();
   const navigate = useNavigate();
 
   const [searchQuery, setSearchQuery] = useState('');

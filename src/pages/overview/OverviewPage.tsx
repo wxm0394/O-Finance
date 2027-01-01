@@ -18,7 +18,7 @@ import {
   Legend,
   ReferenceLine,
 } from 'recharts';
-import { useOFinanceData } from '../../app/providers/OFinanceContext';
+import { usePreferences, useLedgerData, useGovernance, useAssistant } from '../../app/providers/OFinanceContext';
 import { useI18n } from '../../i18n';
 import { ApiClient } from '../../services/api/client';
 import { Modal } from '../../components/Modal';
@@ -38,22 +38,10 @@ const CHART_COLORS = ['#3B82F6', '#10B981', '#F59E0B', '#6366F1', '#EC4899', '#1
 
 export const OverviewPage: React.FC = () => {
   const { t, l, locale } = useI18n();
-  const {
-    baseCurrency,
-    settings,
-    wealthSummary,
-    accounts,
-    holdings,
-    transactions,
-    approvalTasks,
-    assistantTaskLogs,
-    netWorthHistory,
-    cashFlowHistory,
-    lastGlobalSync,
-    failedSyncQueue,
-    isSyncing,
-    triggerSimulatedSync,
-  } = useOFinanceData();
+  const { baseCurrency, settings } = usePreferences();
+  const { wealthSummary, accounts, holdings, transactions, netWorthHistory, cashFlowHistory, lastGlobalSync, failedSyncQueue, isSyncing, triggerSimulatedSync } = useLedgerData();
+  const { approvalTasks } = useGovernance();
+  const { assistantTaskLogs } = useAssistant();
 
   const navigate = useNavigate();
   const [selectedRange, setSelectedRange] = useState<TimeRange>('1Y');

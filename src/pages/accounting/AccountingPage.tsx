@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { useOFinanceData } from '../../app/providers/OFinanceContext';
+import { usePreferences, useLedgerData } from '../../app/providers/OFinanceContext';
 import { useI18n } from '../../i18n';
 import { formatCurrency, calculateTrialBalance, round2 } from '../../utils/finance';
 import { LedgerService } from '../../services';
@@ -84,16 +84,8 @@ const PIPELINE_STEPS = [
 
 export const AccountingPage: React.FC = () => {
   const { t } = useI18n();
-  const {
-    accounts,
-    journalEntries,
-    wealthSummary,
-    baseCurrency,
-    settings,
-    approveJournalDraft,
-    rejectJournalDraft,
-    showToast,
-  } = useOFinanceData();
+  const { baseCurrency, settings, showToast } = usePreferences();
+  const { accounts, journalEntries, wealthSummary, approveJournalDraft, rejectJournalDraft } = useLedgerData();
 
   const [activeView, setActiveView] = useState<'ledger' | 'statements' | 'reconciliation'>('ledger');
   const [expandedEntryId, setExpandedEntryId] = useState<string | null>('JE-2026-001');

@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { useOFinanceData } from '../../app/providers/OFinanceContext';
+import { usePreferences, useLedgerData, useGovernance } from '../../app/providers/OFinanceContext';
 import { useI18n } from '../../i18n';
 import { ConnectorConfig } from '../../types';
 import { convertCurrency, formatCurrency } from '../../utils/finance';
@@ -9,23 +9,9 @@ import { RefreshCw, Link2, Unlink, ShieldAlert, CheckCircle2, X, Lock, Menu, Set
 
 export const AccountsPage: React.FC = () => {
   const { t, l } = useI18n();
-  const {
-    accounts,
-    connectors,
-    baseCurrency,
-    settings,
-    updateSettings,
-    isSyncing,
-    lastGlobalSync,
-    syncHistory,
-    failedSyncQueue,
-    triggerSimulatedSync,
-    retryFailedSync,
-    toggleConnectorState,
-    approvalTasks,
-    appendAuditLog,
-    showToast,
-  } = useOFinanceData();
+  const { baseCurrency, settings, updateSettings, showToast } = usePreferences();
+  const { accounts, connectors, isSyncing, lastGlobalSync, syncHistory, failedSyncQueue, triggerSimulatedSync, retryFailedSync, toggleConnectorState } = useLedgerData();
+  const { approvalTasks, appendAuditLog } = useGovernance();
 
   const [authModalConnector, setAuthModalConnector] = useState<ConnectorConfig | null>(null);
   const [regionFilter, setRegionFilter] = useState<string>('ALL');

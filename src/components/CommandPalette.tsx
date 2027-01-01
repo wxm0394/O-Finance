@@ -10,7 +10,7 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
-import { useOFinanceData, useOFinanceUI } from '../app/providers/OFinanceContext';
+import { usePreferences, useLedgerData } from '../app/providers/OFinanceContext';
 import { useI18n } from '../i18n';
 import { CurrencyCode } from '../types';
 
@@ -30,16 +30,8 @@ interface CommandPaletteProps {
 
 export const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose }) => {
   const { t, locale, setLocale } = useI18n();
-  const {
-    accounts,
-    holdings,
-    transactions,
-    settings,
-    updateSettings,
-    setBaseCurrency,
-    triggerSimulatedSync,
-  } = useOFinanceData();
-  const { privacyMode, togglePrivacyMode } = useOFinanceUI();
+  const { settings, updateSettings, setBaseCurrency, privacyMode, togglePrivacyMode } = usePreferences();
+  const { accounts, holdings, transactions, triggerSimulatedSync } = useLedgerData();
   const navigate = useNavigate();
 
   const [query, setQuery] = useState('');

@@ -15,14 +15,15 @@ import {
   Cell,
   ReferenceLine,
 } from 'recharts';
-import { useOFinanceData } from '../../app/providers/OFinanceContext';
+import { usePreferences, useQuantMarket } from '../../app/providers/OFinanceContext';
 import { useI18n } from '../../i18n';
 import { formatCurrency, formatPercent } from '../../utils/finance';
 import { Play, FlaskConical, Code2, History } from 'lucide-react';
 
 export const QuantLabPage: React.FC = () => {
   const { t, locale, l } = useI18n();
-  const { strategies, backtests, runSimulatedBacktest, settings } = useOFinanceData();
+  const { settings } = usePreferences();
+  const { strategies, backtests, runSimulatedBacktest } = useQuantMarket();
   const tooltipStyle = useMemo(
     () =>
       settings.theme === 'dark'

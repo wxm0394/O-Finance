@@ -24,7 +24,6 @@ async def test_get_connectors_endpoint(async_client: AsyncClient):
     assert res.status_code == 200
     data = res.json()
     assert isinstance(data, list)
-    assert len(data) >= 1
 
 
 @pytest.mark.asyncio

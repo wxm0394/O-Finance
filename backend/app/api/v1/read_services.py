@@ -6,10 +6,13 @@ Ensures zero 404 errors when running frontend with VITE_DEMO_MODE=false.
 
 import asyncio
 from typing import List, Dict, Any, Optional
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException, status
+from pydantic import BaseModel, Field
 
 from app.core.config import settings
+from app.core.database import get_session_factory
 from app.ledger.beancount_bridge import BeancountBridge
+from app.services.read_store_service import ReadStoreService
 
 router = APIRouter(tags=["Read-Only Subsystem Feeds"])
 
@@ -94,59 +97,6 @@ INITIAL_ACCOUNTS = [
         "dataFreshness": "Synced 2h ago",
         "region": "CN",
         "connectorId": "CONN-BOC",
-    },
-]
-
-INITIAL_CONNECTORS = [
-    {
-        "id": "CONN-JPMC",
-        "name": "JPMorgan Chase Direct API",
-        "institution": "JPMorgan Chase",
-        "status": "Connected",
-        "type": "OFX/Direct API",
-        "lastSynced": "2026-11-02 14:20:00 UTC",
-        "accountsLinked": 1,
-        "hasAnomaly": False,
-    },
-    {
-        "id": "CONN-SCHW",
-        "name": "Schwab Open API Gateway",
-        "institution": "Charles Schwab",
-        "status": "Connected",
-        "type": "REST API",
-        "lastSynced": "2026-11-02 14:25:00 UTC",
-        "accountsLinked": 1,
-        "hasAnomaly": False,
-    },
-    {
-        "id": "CONN-IBKR",
-        "name": "Interactive Brokers Flex Web Service",
-        "institution": "Interactive Brokers",
-        "status": "Connected",
-        "type": "Flex Web Service",
-        "lastSynced": "2026-11-02 14:15:00 UTC",
-        "accountsLinked": 1,
-        "hasAnomaly": False,
-    },
-    {
-        "id": "CONN-HSBC",
-        "name": "HSBC Open Banking UK API",
-        "institution": "HSBC UK",
-        "status": "Connected",
-        "type": "Open Banking PSD2",
-        "lastSynced": "2026-11-02 13:30:00 UTC",
-        "accountsLinked": 1,
-        "hasAnomaly": False,
-    },
-    {
-        "id": "CONN-BOC",
-        "name": "Bank of China Open Banking API",
-        "institution": "Bank of China",
-        "status": "Connected",
-        "type": "Open Banking API",
-        "lastSynced": "2026-11-02 12:00:00 UTC",
-        "accountsLinked": 1,
-        "hasAnomaly": False,
     },
 ]
 
@@ -269,13 +219,6 @@ CASH_FLOW_12M = [
     {"date": "2026-11", "inflow": 12500.00, "outflow": -5500.00, "net": 7000.00},
 ]
 
-INITIAL_WATCHLIST = [
-    {"symbol": "AAPL", "name": "Apple Inc.", "price": 232.50, "changePct": 1.45, "currency": "USD"},
-    {"symbol": "NVDA", "name": "NVIDIA Corp.", "price": 141.20, "changePct": 3.82, "currency": "USD"},
-    {"symbol": "MSFT", "name": "Microsoft Corp.", "price": 428.10, "changePct": -0.65, "currency": "USD"},
-    {"symbol": "TSM", "name": "Taiwan Semiconductor", "price": 194.80, "changePct": 2.10, "currency": "USD"},
-]
-
 ECONOMIC_CALENDAR_EVENTS = [
     {"date": "2026-11-06", "event": "US Non-Farm Payrolls & Unemployment Rate", "importance": "High", "actual": "182K", "forecast": "170K", "previous": "154K"},
     {"date": "2026-11-12", "event": "US Consumer Price Index (CPI YoY)", "importance": "High", "actual": "--", "forecast": "2.4%", "previous": "2.5%"},
@@ -297,30 +240,39 @@ INITIAL_JOURNAL_ENTRIES = [
     }
 ]
 
-INITIAL_BACKTESTS = [
-    {
-        "id": "EXP-2026-001",
-        "strategyId": "strat-ma-cross",
-        "strategyName": "Dual Moving Average Crossover",
-        "symbol": "AAPL",
-        "benchmark": "S&P 500 (SPX)",
-        "startDate": "2025-11-01",
-        "endDate": "2026-11-01",
-        "initialCapital": 100000.00,
-        "commissionBps": 5.0,
-        "slippageBps": 2.0,
-        "metrics": {
-            "totalReturnPct": 18.42,
-            "annualizedReturnPct": 18.42,
-            "benchmarkReturnPct": 12.10,
-            "sharpeRatio": 1.68,
-            "sortinoRatio": 2.14,
-            "maxDrawdownPct": -8.45,
-            "winRatePct": 62.5,
-            "profitFactor": 1.85,
-        },
-    }
-]
+
+
+class ConnectorUpsertRequest(BaseModel):
+    id: Optional[str] = None
+    name: str = Field(..., min_length=1, max_length=256)
+    institution: str = Field(..., min_length=1, max_length=128)
+    status: str = Field(default="Connected", max_length=64)
+    type: str = Field(default="REST API", max_length=64)
+    lastSynced: str = Field(default="Never", max_length=64)
+    accountsLinked: int = Field(default=0, ge=0)
+    hasAnomaly: bool = False
+
+
+class WatchlistUpsertRequest(BaseModel):
+    symbol: str = Field(..., min_length=1, max_length=32)
+    name: str = Field(default="", max_length=256)
+    price: float = Field(default=0.0, ge=0.0)
+    changePct: float = 0.0
+    currency: str = Field(default="USD", max_length=16)
+
+
+class BacktestSaveRequest(BaseModel):
+    id: Optional[str] = None
+    strategyId: str = Field(..., min_length=1, max_length=64)
+    strategyName: str = Field(..., min_length=1, max_length=256)
+    symbol: str = Field(..., min_length=1, max_length=32)
+    benchmark: str = Field(default="S&P 500 (SPX)", max_length=128)
+    startDate: str = Field(..., min_length=4, max_length=16)
+    endDate: str = Field(..., min_length=4, max_length=16)
+    initialCapital: float = Field(default=100000.0, gt=0.0)
+    commissionBps: float = Field(default=5.0, ge=0.0)
+    slippageBps: float = Field(default=2.0, ge=0.0)
+    metrics: Dict[str, Any] = Field(default_factory=dict)
 
 
 @router.get("/accounts", summary="Get Accounts List")
@@ -328,9 +280,27 @@ async def get_accounts() -> List[Dict[str, Any]]:
     return INITIAL_ACCOUNTS
 
 
-@router.get("/connectors", summary="Get Connectors List")
+@router.get("/connectors", summary="Get Connectors List (PostgreSQL)")
 async def get_connectors() -> List[Dict[str, Any]]:
-    return INITIAL_CONNECTORS
+    factory = get_session_factory()
+    if factory is None:
+        return []
+    async with factory() as session:
+        return await ReadStoreService.list_connectors(session)
+
+
+@router.post("/connectors", summary="Create or Update Connector (PostgreSQL)")
+async def upsert_connector(payload: ConnectorUpsertRequest) -> Dict[str, Any]:
+    factory = get_session_factory()
+    if factory is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Database is not configured for connector persistence.",
+        )
+    async with factory() as session:
+        record = await ReadStoreService.upsert_connector(session, payload.model_dump())
+        await session.commit()
+        return record
 
 
 @router.get("/transactions", summary="Get Transactions List")
@@ -353,9 +323,43 @@ async def get_portfolio_cashflow() -> List[Dict[str, Any]]:
     return CASH_FLOW_12M
 
 
-@router.get("/market/watchlist", summary="Get Market Watchlist")
+@router.get("/market/watchlist", summary="Get Market Watchlist (PostgreSQL)")
 async def get_market_watchlist() -> List[Dict[str, Any]]:
-    return INITIAL_WATCHLIST
+    factory = get_session_factory()
+    if factory is None:
+        return []
+    async with factory() as session:
+        return await ReadStoreService.list_watchlist(session)
+
+
+@router.post("/market/watchlist", summary="Add or Update Watchlist Symbol (PostgreSQL)")
+async def upsert_market_watchlist(payload: WatchlistUpsertRequest) -> Dict[str, Any]:
+    factory = get_session_factory()
+    if factory is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Database is not configured for watchlist persistence.",
+        )
+    async with factory() as session:
+        record = await ReadStoreService.upsert_watchlist_item(session, payload.model_dump())
+        await session.commit()
+        return record
+
+
+@router.delete("/market/watchlist/{symbol}", summary="Remove Watchlist Symbol (PostgreSQL)")
+async def delete_market_watchlist(symbol: str) -> Dict[str, Any]:
+    factory = get_session_factory()
+    if factory is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Database is not configured for watchlist persistence.",
+        )
+    async with factory() as session:
+        deleted = await ReadStoreService.delete_watchlist_item(session, symbol)
+        await session.commit()
+        if not deleted:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Symbol '{symbol}' not found.")
+        return {"deleted": True, "symbol": symbol.strip().upper()}
 
 
 @router.get("/market/calendar", summary="Get Economic Calendar Events")
@@ -375,9 +379,27 @@ async def get_ledger_entries() -> List[Dict[str, Any]]:
     return result
 
 
-@router.get("/quant/backtests", summary="Get Backtest Registry List")
+@router.get("/quant/backtests", summary="Get Backtest Registry List (PostgreSQL)")
 async def get_quant_backtests() -> List[Dict[str, Any]]:
-    return INITIAL_BACKTESTS
+    factory = get_session_factory()
+    if factory is None:
+        return []
+    async with factory() as session:
+        return await ReadStoreService.list_backtests(session)
+
+
+@router.post("/quant/backtests", summary="Persist Backtest Experiment (PostgreSQL)")
+async def save_quant_backtest(payload: BacktestSaveRequest) -> Dict[str, Any]:
+    factory = get_session_factory()
+    if factory is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Database is not configured for backtest persistence.",
+        )
+    async with factory() as session:
+        record = await ReadStoreService.save_backtest_experiment(session, payload.model_dump())
+        await session.commit()
+        return record
 
 
 @router.post("/sync/trigger", summary="Trigger Simulated Connector Sync")

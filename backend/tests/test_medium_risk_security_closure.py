@@ -16,7 +16,9 @@ from httpx import AsyncClient
 from app.assistant.runtime import OFinanceAssistantRuntime
 from app.connectors.horizon_manager import _sanitize_dotenv_value
 from app.core.config import decrypt_vault_payload, encrypt_vault_payload, settings
+from app.core.database import get_db_session
 from app.ledger.beancount_bridge import BeancountBridge
+from app.main import app
 from app.quant.backtest_engine import load_ohlcv_data, validate_symbols
 
 
@@ -37,15 +39,26 @@ def test_quant_symbol_validation_blocks_sql_injection():
 
 @pytest.mark.asyncio
 async def test_quant_backtest_endpoint_rejects_sql_injection_symbol(async_client: AsyncClient):
-    res = await async_client.post(
-        "/api/v1/quant/backtest",
-        json={
-            "strategy_id": "ma_crossover",
-            "symbols": ["AAPL' OR '1'='1"],
-            "start_date": "2026-01-01",
-            "end_date": "2026-02-01",
-        },
-    )
+    async def _noop_session():
+        yield MagicMock()
+
+    previous = app.dependency_overrides.get(get_db_session)
+    app.dependency_overrides[get_db_session] = _noop_session
+    try:
+        res = await async_client.post(
+            "/api/v1/quant/backtest",
+            json={
+                "strategy_id": "ma_crossover",
+                "symbols": ["AAPL' OR '1'='1"],
+                "start_date": "2026-01-01",
+                "end_date": "2026-02-01",
+            },
+        )
+    finally:
+        if previous is None:
+            app.dependency_overrides.pop(get_db_session, None)
+        else:
+            app.dependency_overrides[get_db_session] = previous
     assert res.status_code == 422
 
 

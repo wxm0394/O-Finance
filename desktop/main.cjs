@@ -1,15 +1,48 @@
 const { app, BrowserWindow, ipcMain, shell } = require('electron');
 const { spawn, execSync } = require('child_process');
 const crypto = require('crypto');
+const fs = require('fs');
 const http = require('http');
 const net = require('net');
 const path = require('path');
 
-const DESKTOP_API_TOKEN = process.env.OFINANCE_API_TOKEN || crypto.randomBytes(32).toString('hex');
+const PROJECT_ROOT = path.resolve(__dirname, '..');
+const BACKEND_DIR = path.join(PROJECT_ROOT, 'backend');
+const LOCAL_API_TOKEN_FILE = path.join(BACKEND_DIR, '.ofinance_api_token');
+
+let desktopApiToken = (process.env.OFINANCE_API_TOKEN || '').trim() || null;
 
 let mainWindow = null;
 let backendProcess = null;
 let favaProcess = null;
+
+/**
+ * Read persisted backend API token (0600) written by FastAPI or a prior Electron launch.
+ */
+function readPersistedApiToken() {
+  try {
+    if (fs.existsSync(LOCAL_API_TOKEN_FILE)) {
+      const token = fs.readFileSync(LOCAL_API_TOKEN_FILE, 'utf8').trim();
+      if (token) return token;
+    }
+  } catch (err) {
+    console.warn('[Desktop Main] Unable to read persisted API token file:', err.message);
+  }
+  return null;
+}
+
+/**
+ * Persist generated API token to backend/.ofinance_api_token (mode 0600) so subsequent
+ * Electron launches reusing the same backend process share the exact token.
+ */
+function persistApiToken(token) {
+  try {
+    fs.writeFileSync(LOCAL_API_TOKEN_FILE, token, { encoding: 'utf8', mode: 0o600 });
+    fs.chmodSync(LOCAL_API_TOKEN_FILE, 0o600);
+  } catch (err) {
+    console.warn('[Desktop Main] Unable to persist API token file:', err.message);
+  }
+}
 
 /**
  * Check whether port 8000 is active/listening
@@ -79,25 +112,39 @@ function waitForBackendHealth(timeoutMs = 15000, intervalMs = 250) {
 async function startBackendProcess() {
   const isRunning = await isPort8000Listening();
   if (isRunning) {
-    console.log('[Desktop Main] Backend port 8000 already active. Reusing running process.');
+    if (!desktopApiToken) {
+      const persistedToken = readPersistedApiToken();
+      if (persistedToken) {
+        desktopApiToken = persistedToken;
+        console.log('[Desktop Main] Backend port 8000 already active. Adopted persisted token from backend/.ofinance_api_token.');
+      } else {
+        console.warn(
+          '[Desktop Main] Backend port 8000 already active, but neither OFINANCE_API_TOKEN nor backend/.ofinance_api_token was found. Skipping random token generation to avoid auth mismatch.'
+        );
+      }
+    } else {
+      console.log('[Desktop Main] Backend port 8000 already active. Reusing running process with configured OFINANCE_API_TOKEN.');
+    }
     return;
   }
 
-  const projectRoot = path.resolve(__dirname, '..');
-  const backendDir = path.join(projectRoot, 'backend');
+  if (!desktopApiToken) {
+    desktopApiToken = crypto.randomBytes(32).toString('hex');
+    persistApiToken(desktopApiToken);
+  }
 
   console.log('[Desktop Main] Launching FastAPI backend process...');
   backendProcess = spawn(
     'python3',
     ['-m', 'uvicorn', 'app.main:app', '--host', '127.0.0.1', '--port', '8000'],
     {
-      cwd: backendDir,
+      cwd: BACKEND_DIR,
       stdio: 'ignore',
       detached: false,
       env: {
         ...process.env,
         APP_ENV: process.env.APP_ENV || 'desktop',
-        OFINANCE_API_TOKEN: DESKTOP_API_TOKEN,
+        OFINANCE_API_TOKEN: desktopApiToken,
       },
     }
   );
@@ -157,15 +204,14 @@ async function startFavaProcess() {
     return;
   }
 
-  const projectRoot = path.resolve(__dirname, '..');
-  const ledgerPath = path.join(projectRoot, 'ledger', 'main.beancount');
+  const ledgerPath = path.join(PROJECT_ROOT, 'ledger', 'main.beancount');
 
   console.log('[Desktop Main] Launching Fava web daemon sub-process on 127.0.0.1:5000...');
   favaProcess = spawn(
     'fava',
     ['-H', '127.0.0.1', '-p', '5000', ledgerPath],
     {
-      cwd: projectRoot,
+      cwd: PROJECT_ROOT,
       stdio: 'ignore',
       detached: false,
     }
@@ -302,7 +348,7 @@ async function loadAppContent() {
 ipcMain.on('ofinance:get-api-token-sync', (event) => {
   const senderUrl = (event.senderFrame && event.senderFrame.url) || '';
   if (isLocalhostUrl(senderUrl) || senderUrl.startsWith('file://')) {
-    event.returnValue = DESKTOP_API_TOKEN;
+    event.returnValue = desktopApiToken;
   } else {
     event.returnValue = null;
   }

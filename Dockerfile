@@ -4,6 +4,10 @@ WORKDIR /app
 COPY package*.json ./
 RUN npm ci
 COPY . .
+ARG VITE_DEMO_MODE=false
+ARG VITE_API_BASE_URL=""
+ENV VITE_DEMO_MODE=${VITE_DEMO_MODE} \
+    VITE_API_BASE_URL=${VITE_API_BASE_URL}
 RUN npm run build
 
 # Stage 2: Hardened Full-Stack Production Container (Non-Root FastAPI + SPA)

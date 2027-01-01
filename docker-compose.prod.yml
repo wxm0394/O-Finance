@@ -30,6 +30,9 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+      args:
+        VITE_DEMO_MODE: "${VITE_DEMO_MODE:-false}"
+        VITE_API_BASE_URL: "${VITE_API_BASE_URL:-}"
     container_name: ofinance-core
     restart: unless-stopped
     depends_on:
@@ -43,10 +46,11 @@ services:
       BEANCOUNT_FILE_PATH: "/app/ledger/main.beancount"
       HORIZON_PROJECT_DIR: "/app/data/horizon"
       CORS_ORIGINS: "${CORS_ORIGINS:-http://127.0.0.1:8000}"
-      # Private Cloud Access Gate (HTTP Basic Auth and/or Bearer Token)
+      # Private Cloud Access Gate (HTTP Basic Auth and/or unified Bearer/API Token)
       OFINANCE_BASIC_AUTH_USER: "${OFINANCE_BASIC_AUTH_USER:-admin}"
       OFINANCE_BASIC_AUTH_PASS: "${OFINANCE_BASIC_AUTH_PASS:?Set OFINANCE_BASIC_AUTH_PASS in .env.prod}"
       OFINANCE_ACCESS_TOKEN: "${OFINANCE_ACCESS_TOKEN:-}"
+      OFINANCE_API_TOKEN: "${OFINANCE_API_TOKEN:-${OFINANCE_ACCESS_TOKEN:-}}"
       # Set to true only if calling local/Tailscale Ollama or Switchyard gateways
       ALLOW_PRIVATE_LLM_ENDPOINTS: "${ALLOW_PRIVATE_LLM_ENDPOINTS:-false}"
     # Bind strictly to loopback (for tailscale serve) or your Tailscale IP (e.g. 100.107.4.47)

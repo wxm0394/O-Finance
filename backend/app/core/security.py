@@ -18,6 +18,7 @@ Enforces 10 Constitutional Financial Invariants:
 """
 
 import ipaddress
+import os
 import socket
 from pathlib import Path
 from typing import Dict, List, Literal, Optional, Set
@@ -411,13 +412,15 @@ class SecurityGuard:
 
 _METADATA_HOSTNAMES: Set[str] = {
     "169.254.169.254",
+    "169.254.170.2",
     "metadata.google.internal",
+    "metadata.goog",
     "metadata",
     "100.100.100.200",
     "fd00:ec2::254",
 }
 
-_LOOPBACK_HOSTNAMES: Set[str] = {"127.0.0.1", "localhost", "::1"}
+_LOOPBACK_HOSTNAMES: Set[str] = {"127.0.0.1", "localhost", "localhost.localdomain", "::1"}
 
 _DISALLOWED_SYSTEM_PREFIXES = (
     "/etc",
@@ -433,31 +436,51 @@ _DISALLOWED_SYSTEM_PREFIXES = (
 
 
 _FAKE_IP_PROXY_NET = ipaddress.ip_network("198.18.0.0/15")
+_CGNAT_NET = ipaddress.ip_network("100.64.0.0/10")
+
+
+def is_private_llm_endpoints_allowed() -> bool:
+    """Returns True only when ALLOW_PRIVATE_LLM_ENDPOINTS is explicitly opted in."""
+    return os.getenv("ALLOW_PRIVATE_LLM_ENDPOINTS", "false").strip().lower() in ("1", "true", "yes")
 
 
 def _is_ip_disallowed(
     ip_obj: ipaddress._BaseAddress,
     *,
     allow_loopback: bool,
+    allow_private: bool = False,
     allow_fake_ip_proxy: bool = False,
 ) -> bool:
+    if str(ip_obj) in _METADATA_HOSTNAMES:
+        return True
     if allow_fake_ip_proxy and isinstance(ip_obj, ipaddress.IPv4Address) and ip_obj in _FAKE_IP_PROXY_NET:
         return False
-    if ip_obj.is_link_local or ip_obj.is_multicast or ip_obj.is_reserved or ip_obj.is_unspecified:
+    if ip_obj.is_link_local or ip_obj.is_multicast or ip_obj.is_unspecified:
         return True
     if ip_obj.is_loopback:
-        return not allow_loopback
+        return not (allow_loopback or allow_private)
+    if isinstance(ip_obj, ipaddress.IPv4Address) and ip_obj in _CGNAT_NET:
+        return not allow_private
     if ip_obj.is_private:
+        return not allow_private
+    if ip_obj.is_reserved:
         return True
     return False
 
 
-def validate_outbound_url(url: str, *, allow_loopback: bool = False) -> str:
+def validate_outbound_url(
+    url: str,
+    *,
+    allow_loopback: bool = False,
+    allow_private: bool = False,
+) -> str:
     """
     Validates an outbound HTTP/HTTPS URL against SSRF risks:
     - Only http/https schemes allowed; embedded credentials forbidden.
-    - Blocks cloud metadata endpoints and link-local/private/reserved IPs.
-    - Blocks loopback unless explicitly allowed (e.g., Local Ollama without cloud secrets).
+    - Always blocks cloud metadata endpoints (including *.internal) and link-local/multicast/reserved IPs.
+    - Blocks loopback unless allow_loopback=True or allow_private=True.
+    - Blocks RFC1918/Tailscale CGNAT private IPs unless allow_private=True
+      (e.g., ALLOW_PRIVATE_LLM_ENDPOINTS=true for LAN/Tailscale Ollama or Switchyard gateways).
     """
     if not url or not isinstance(url, str):
         raise SecurityPolicyException("SSRF_BLOCKED: Empty or invalid outbound URL.")
@@ -474,15 +497,21 @@ def validate_outbound_url(url: str, *, allow_loopback: bool = False) -> str:
     hostname = (parsed.hostname or "").strip().lower()
     if not hostname:
         raise SecurityPolicyException("SSRF_BLOCKED: Missing hostname in outbound URL.")
-    if hostname in _METADATA_HOSTNAMES:
+    if hostname in _METADATA_HOSTNAMES or hostname.endswith(".internal"):
         raise SecurityPolicyException(
-            f"SSRF_BLOCKED: Access to metadata host '{hostname}' is strictly prohibited."
+            f"SSRF_BLOCKED: Access to metadata/internal host '{hostname}' is strictly prohibited."
         )
+
+    effective_loopback = allow_loopback or allow_private
 
     # Check literal IP first
     try:
         ip_literal = ipaddress.ip_address(hostname)
-        if _is_ip_disallowed(ip_literal, allow_loopback=allow_loopback):
+        if _is_ip_disallowed(
+            ip_literal,
+            allow_loopback=effective_loopback,
+            allow_private=allow_private,
+        ):
             raise SecurityPolicyException(
                 f"SSRF_BLOCKED: Disallowed target IP address '{hostname}'."
             )
@@ -491,7 +520,7 @@ def validate_outbound_url(url: str, *, allow_loopback: bool = False) -> str:
         pass
 
     # Hostname is not an IP literal
-    if hostname in _LOOPBACK_HOSTNAMES and not allow_loopback:
+    if hostname in _LOOPBACK_HOSTNAMES and not effective_loopback:
         raise SecurityPolicyException(
             f"SSRF_BLOCKED: Loopback target '{hostname}' is not permitted for this operation."
         )
@@ -504,7 +533,12 @@ def validate_outbound_url(url: str, *, allow_loopback: bool = False) -> str:
             # Strip IPv6 zone index if present
             ip_str = ip_str.split("%", 1)[0]
             ip_obj = ipaddress.ip_address(ip_str)
-            if _is_ip_disallowed(ip_obj, allow_loopback=allow_loopback, allow_fake_ip_proxy=True):
+            if _is_ip_disallowed(
+                ip_obj,
+                allow_loopback=effective_loopback,
+                allow_private=allow_private,
+                allow_fake_ip_proxy=True,
+            ):
                 raise SecurityPolicyException(
                     f"SSRF_BLOCKED: Host '{hostname}' resolved to disallowed IP '{ip_str}'."
                 )

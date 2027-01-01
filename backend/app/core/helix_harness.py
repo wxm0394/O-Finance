@@ -1,5 +1,6 @@
 from __future__ import annotations
 import json
+import os
 import re
 import sys
 import time
@@ -14,14 +15,32 @@ COOLDOWN_SECONDS = 120.0
 _MAB_STATE: dict[str, dict[str, Any]] = {}
 DECAY_GAMMA = 0.95
 
-# Canonical portfolio ticker holdings & upcoming ex-dividend calendar (synced with daily_stock_analysis #2769/#2772)
-DEFAULT_PORTFOLIO_TICKERS = [
-    {"symbol": "NVDA", "shares": 45, "account": "Assets:Brokerage:IBKR", "ex_div": "2026-12-11 ($0.01/sh)"},
-    {"symbol": "VOO", "shares": 60, "account": "Assets:Brokerage:IBKR", "ex_div": "2026-12-22 ($1.78/sh)"},
-    {"symbol": "MSFT", "shares": 30, "account": "Assets:Brokerage:IBKR", "ex_div": "2026-11-19 ($0.83/sh)"},
-    {"symbol": "ASML", "shares": 12, "account": "Assets:Brokerage:IBKR", "ex_div": "2026-11-08 (€1.52/sh)"},
-    {"symbol": "600036.SH", "shares": 2000, "account": "Assets:Brokerage:A-Share", "ex_div": "2026-07-15 (¥1.97/sh)"},
-]
+# Optional fallback portfolio tickers (configured via OFINANCE_PORTFOLIO_TICKERS env var; never hardcode personal holdings)
+DEFAULT_PORTFOLIO_TICKERS: list[dict[str, Any]] = []
+
+
+def get_configured_portfolio_tickers() -> list[dict[str, Any]]:
+    """
+    Loads optional fallback portfolio tickers from OFINANCE_PORTFOLIO_TICKERS.
+    Supports either a JSON list of dicts/strings or a comma-separated symbol string.
+    """
+    raw = os.getenv("OFINANCE_PORTFOLIO_TICKERS", "").strip()
+    if not raw:
+        return list(DEFAULT_PORTFOLIO_TICKERS)
+    if raw.startswith("["):
+        try:
+            parsed = json.loads(raw)
+            if isinstance(parsed, list):
+                items: list[dict[str, Any]] = []
+                for item in parsed:
+                    if isinstance(item, dict) and item.get("symbol"):
+                        items.append(item)
+                    elif isinstance(item, str) and item.strip():
+                        items.append({"symbol": item.strip()})
+                return items
+        except json.JSONDecodeError:
+            return []
+    return [{"symbol": sym.strip()} for sym in raw.split(",") if sym.strip()]
 
 
 def _ensure_model_entry(model: str) -> dict[str, Any]:
@@ -209,9 +228,22 @@ def slice_beancount_context(ledger_path: Path) -> str:
             f"{sym}: {qty:,.2f} sh" for sym, qty in sorted(ticker_holdings.items()) if abs(qty) > 1e-4
         )
     else:
-        holdings_str = ", ".join(
-            f"{t['symbol']}({t['shares']}sh, 除权:{t['ex_div']})" for t in DEFAULT_PORTFOLIO_TICKERS
-        )
+        configured_tickers = get_configured_portfolio_tickers()
+        if configured_tickers:
+            formatted = []
+            for t in configured_tickers:
+                sym = t.get("symbol", "")
+                if not sym:
+                    continue
+                if "shares" in t and "ex_div" in t:
+                    formatted.append(f"{sym}({t['shares']}sh, 除权:{t['ex_div']})")
+                elif "shares" in t:
+                    formatted.append(f"{sym}({t['shares']}sh)")
+                else:
+                    formatted.append(sym)
+            holdings_str = ", ".join(formatted) or "无非现金标的持仓"
+        else:
+            holdings_str = "无非现金标的持仓"
 
     acct_str = ", ".join(
         f"{k}={v:,.0f}" for k, v in sorted(account_balances.items()) if abs(v) > 1e-4

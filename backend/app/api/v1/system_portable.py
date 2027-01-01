@@ -18,7 +18,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 from app.core.config import settings
-from app.core.database import get_session_factory, init_db_schema
+from app.core.database import get_session_factory, init_db_schema_async
 from app.core.security import validate_ledger_file_path
 from app.ledger.beancount_bridge import BeancountBridge, BeancountValidationError
 from app.models.approval import ApprovalTaskModel
@@ -152,8 +152,8 @@ async def export_snapshot() -> ExportSnapshotResponse:
     Returns:
         ExportSnapshotResponse: Complete system snapshot with manifest and all component data.
     """
-    # Initialize database schema if needed
-    init_db_schema()
+    # Initialize database schema synchronously with await before querying tables
+    await init_db_schema_async()
     
     # Generate ledger SHA-256 hash
     beancount_file_path = settings.beancount_file_path
@@ -176,12 +176,15 @@ async def export_snapshot() -> ExportSnapshotResponse:
     
     audit_logs: List[Dict[str, Any]] = []
     approval_tasks: List[Dict[str, Any]] = []
+    audit_chain_verified = True
     
     # Query audit logs and approval tasks if database is available
     factory = get_session_factory()
     if factory is not None:
         async with factory() as session:
-            result = await session.execute(select(AuditLogModel))
+            result = await session.execute(
+                select(AuditLogModel).order_by(AuditLogModel.created_at.asc(), AuditLogModel.id.asc())
+            )
             audit_models = result.scalars().all()
             audit_logs = [
                 {
@@ -198,6 +201,8 @@ async def export_snapshot() -> ExportSnapshotResponse:
                 }
                 for audit in audit_models
             ]
+            chain_ok, _ = await AuditService.verify_database_chain(session)
+            audit_chain_verified = bool(chain_ok)
             
             result = await session.execute(select(ApprovalTaskModel))
             approval_models = result.scalars().all()
@@ -219,7 +224,7 @@ async def export_snapshot() -> ExportSnapshotResponse:
     # Build manifest
     manifest = SnapshotManifest(
         ledger_sha256=ledger_sha256,
-        audit_chain_verified=bean_check.get("valid", True),
+        audit_chain_verified=audit_chain_verified,
         record_count=bean_check.get("posting_count", 0),
         timestamp=datetime.now(timezone.utc).isoformat(),
         version="1.0.0",

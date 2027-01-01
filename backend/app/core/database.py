@@ -35,90 +35,95 @@ _async_engine: Optional[AsyncEngine] = None
 _async_session_factory: Optional[async_sessionmaker[AsyncSession]] = None
 
 
-def init_db_schema() -> None:
-    """
-    Auto-initialize database schema for the effective database backend.
-    
-    If USE_SQLITE_FALLBACK is True and DATABASE_URL is not configured,
-    creates the SQLite database file and tables via Base.metadata.create_all.
-    If DATABASE_URL is configured (PostgreSQL), also ensures tables exist
-    by calling create_all on the engine (idempotent operation).
-    
-    This function is idempotent and safe to call at application startup.
-    It preserves 100% compatibility with test_database.py assertions
-    for unconfigured databases (returns early if no effective DB URL).
-    """
+def _ensure_engine_for_schema() -> Optional[AsyncEngine]:
+    """Ensures the global async engine and session factory are initialized for schema setup."""
     global _async_engine, _async_session_factory
-    
+
     effective_db = settings.effective_database_url
-    
     if not effective_db:
-        # No database configured - return early to preserve test assertions
         logger.info("No effective database configured; skipping schema initialization.")
-        return
-    
-    # Ensure data directory exists for SQLite
-    if effective_db.startswith("./") or effective_db.startswith("."):
-        db_path = Path(effective_db)
-        db_path.parent.mkdir(parents=True, exist_ok=True)
-    
-    if settings.use_sqlite_fallback and effective_db.replace("sqlite+aiosqlite://", "").startswith("./"):
-        # SQLite fallback mode
+        return None
+
+    # Ensure parent directory exists for file-backed SQLite URLs
+    sqlite_prefix = "sqlite+aiosqlite:///"
+    if effective_db.startswith(sqlite_prefix):
+        raw_sqlite_path = effective_db[len(sqlite_prefix):]
+        if raw_sqlite_path and raw_sqlite_path != ":memory:":
+            Path(raw_sqlite_path).parent.mkdir(parents=True, exist_ok=True)
+    elif effective_db.startswith("./") or effective_db.startswith("."):
+        Path(effective_db).parent.mkdir(parents=True, exist_ok=True)
+
+    if settings.use_sqlite_fallback and effective_db.replace("sqlite+aiosqlite:///", "").startswith("./"):
         sqlite_url = effective_db
         if not sqlite_url.startswith("sqlite+aiosqlite://"):
             sqlite_url = "sqlite+aiosqlite:///" + str(Path(sqlite_url).resolve())
-        
-        logger.info("Initializing SQLite schema at: %s", sqlite_url)
-        _async_engine = create_async_engine(
-            sqlite_url,
-            echo=settings.app_env == "development" and settings.log_level == "DEBUG",
-            future=True,
-        )
-        _async_session_factory = async_sessionmaker(
-            bind=_async_engine,
-            autoflush=False,
-            expire_on_commit=False,
-        )
-        
-        # Create all tables in the SQLite database
-        async def _create_schema():
-            async with _async_engine.begin() as conn:
-                await conn.run_sync(Base.metadata.create_all)
-        
-        try:
-            loop = asyncio.get_running_loop()
-            loop.create_task(_create_schema())
-        except RuntimeError:
-            asyncio.run(_create_schema())
-        logger.info("SQLite schema initialized successfully via Base.metadata.create_all.")
-        return
-    
-    # PostgreSQL mode (or SQLite with full URL)
+        if _async_engine is None:
+            logger.info("Initializing SQLite schema at: %s", sqlite_url)
+            _async_engine = create_async_engine(
+                sqlite_url,
+                echo=settings.app_env == "development" and settings.log_level == "DEBUG",
+                future=True,
+            )
+            _async_session_factory = async_sessionmaker(
+                bind=_async_engine,
+                autoflush=False,
+                expire_on_commit=False,
+            )
+        return _async_engine
+
     if not _async_engine:
         db_url = effective_db
         if db_url.startswith("postgresql://"):
             db_url = db_url.replace("postgresql://", "postgresql+psycopg://", 1)
-        
-        _async_engine = create_async_engine(
-            db_url,
-            echo=settings.app_env == "development" and settings.log_level == "DEBUG",
-            pool_pre_ping=True,
-            pool_size=5,
-            max_overflow=10,
-            future=True,
-        )
+
+        engine_kwargs = {
+            "echo": settings.app_env == "development" and settings.log_level == "DEBUG",
+            "future": True,
+        }
+        if not db_url.startswith("sqlite"):
+            engine_kwargs.update({
+                "pool_pre_ping": True,
+                "pool_size": 5,
+                "max_overflow": 10,
+            })
+
+        _async_engine = create_async_engine(db_url, **engine_kwargs)
         _async_session_factory = async_sessionmaker(
             bind=_async_engine,
             autoflush=False,
             expire_on_commit=False,
         )
         logger.info("Initialized async SQLAlchemy engine for effective database.")
-    
-    # Ensure tables exist (idempotent)
-    async def _create_schema():
-        async with _async_engine.begin() as conn:
+
+    return _async_engine
+
+
+async def init_db_schema_async() -> None:
+    """
+    Awaitable database schema initializer for async endpoints and lifespan hooks.
+    Guarantees Base.metadata.create_all finishes before downstream queries run.
+    """
+    engine = _ensure_engine_for_schema()
+    if engine is None:
+        return
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    logger.info("Database schema initialized asynchronously via Base.metadata.create_all.")
+
+
+def init_db_schema() -> None:
+    """
+    Synchronous compatibility wrapper for database schema initialization.
+    Prefer `await init_db_schema_async()` inside async request handlers.
+    """
+    engine = _ensure_engine_for_schema()
+    if engine is None:
+        return
+
+    async def _create_schema() -> None:
+        async with engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all)
-    
+
     try:
         loop = asyncio.get_running_loop()
         loop.create_task(_create_schema())

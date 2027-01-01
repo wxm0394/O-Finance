@@ -45,6 +45,7 @@ services:
       DATABASE_URL: "postgresql://${POSTGRES_USER:-ofinance_admin}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-ofinance_core}"
       BEANCOUNT_FILE_PATH: "/app/ledger/main.beancount"
       HORIZON_PROJECT_DIR: "/app/data/horizon"
+      OFINANCE_VAULT_DIR: "/app/data"
       CORS_ORIGINS: "${CORS_ORIGINS:-http://127.0.0.1:8000}"
       # Private Cloud Access Gate (HTTP Basic Auth and/or unified Bearer/API Token)
       OFINANCE_BASIC_AUTH_USER: "${OFINANCE_BASIC_AUTH_USER:-admin}"

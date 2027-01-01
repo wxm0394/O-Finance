@@ -16,28 +16,50 @@ from typing import List, Literal, Optional
 from pydantic import Field, PrivateAttr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-LOCAL_API_TOKEN_PATH = Path(__file__).parent.parent.parent / ".ofinance_api_token"
-LOCAL_VAULT_KEY_PATH = Path(__file__).parent.parent.parent / ".ofinance_vault.key"
+_DEFAULT_VAULT_DIR = Path(__file__).parent.parent.parent
 
 
-# Local vault file for LLM config persistence (desktop restart survival)
-# Only used in non-pytest environments
-LOCAL_LLM_VAULT_PATH = Path(__file__).parent.parent.parent / ".ofinance_llm_vault.json"
+def get_vault_dir() -> Path:
+    """Returns persistent directory for vault key, LLM vault, and local API token."""
+    configured = os.getenv("OFINANCE_VAULT_DIR", "").strip()
+    if configured:
+        return Path(configured).expanduser()
+    return _DEFAULT_VAULT_DIR
 
 
-def _get_or_create_vault_key(key_path: Path = LOCAL_VAULT_KEY_PATH) -> bytes:
-    if key_path.exists():
+def get_api_token_path() -> Path:
+    return get_vault_dir() / ".ofinance_api_token"
+
+
+def get_vault_key_path() -> Path:
+    return get_vault_dir() / ".ofinance_vault.key"
+
+
+def get_llm_vault_path() -> Path:
+    return get_vault_dir() / ".ofinance_llm_vault.json"
+
+
+# Backward-compatible module constants resolved at import time
+LOCAL_API_TOKEN_PATH = get_api_token_path()
+LOCAL_VAULT_KEY_PATH = get_vault_key_path()
+LOCAL_LLM_VAULT_PATH = get_llm_vault_path()
+
+
+def _get_or_create_vault_key(key_path: Optional[Path] = None) -> bytes:
+    resolved_path = key_path or get_vault_key_path()
+    if resolved_path.exists():
         try:
-            raw = key_path.read_text(encoding="utf-8").strip()
+            raw = resolved_path.read_text(encoding="utf-8").strip()
             if raw:
                 return hashlib.sha256(raw.encode("utf-8")).digest()
         except Exception:
             pass
     raw_secret = secrets.token_urlsafe(32)
     try:
-        with open(key_path, "w", encoding="utf-8") as f:
+        resolved_path.parent.mkdir(parents=True, exist_ok=True)
+        with open(resolved_path, "w", encoding="utf-8") as f:
             f.write(raw_secret)
-        os.chmod(key_path, 0o600)
+        os.chmod(resolved_path, 0o600)
     except Exception:
         pass
     return hashlib.sha256(raw_secret.encode("utf-8")).digest()
@@ -57,8 +79,9 @@ def _xor_ctr_stream(data: bytes, enc_key: bytes, nonce: bytes) -> bytes:
     return bytes(out)
 
 
-def encrypt_vault_payload(payload: dict, key_path: Path = LOCAL_VAULT_KEY_PATH) -> dict:
-    master_key = _get_or_create_vault_key(key_path)
+def encrypt_vault_payload(payload: dict, key_path: Optional[Path] = None) -> dict:
+    resolved_key_path = key_path or get_vault_key_path()
+    master_key = _get_or_create_vault_key(resolved_key_path)
     enc_key = hashlib.sha256(b"enc:" + master_key).digest()
     mac_key = hashlib.sha256(b"mac:" + master_key).digest()
     nonce = secrets.token_bytes(16)
@@ -74,15 +97,20 @@ def encrypt_vault_payload(payload: dict, key_path: Path = LOCAL_VAULT_KEY_PATH) 
     }
 
 
-def decrypt_vault_payload(blob: dict, key_path: Path = LOCAL_VAULT_KEY_PATH) -> dict:
+def decrypt_vault_payload(blob: dict, key_path: Optional[Path] = None) -> dict:
     if not isinstance(blob, dict):
         return {}
     if blob.get("v") != 2 or "ciphertext" not in blob:
         # Legacy plaintext fallback compatibility
         return blob
-    if not key_path.exists():
-        return {}
-    master_key = _get_or_create_vault_key(key_path)
+    resolved_key_path = key_path or get_vault_key_path()
+    if not resolved_key_path.exists():
+        legacy_key_path = _DEFAULT_VAULT_DIR / ".ofinance_vault.key"
+        if key_path is None and legacy_key_path.exists():
+            resolved_key_path = legacy_key_path
+        else:
+            return {}
+    master_key = _get_or_create_vault_key(resolved_key_path)
     enc_key = hashlib.sha256(b"enc:" + master_key).digest()
     mac_key = hashlib.sha256(b"mac:" + master_key).digest()
     nonce = base64.b64decode(blob["nonce"])
@@ -309,9 +337,11 @@ class Settings(BaseSettings):
             token = secrets.token_urlsafe(32)
             self._ephemeral_api_token = token
             try:
-                with open(LOCAL_API_TOKEN_PATH, "w", encoding="utf-8") as f:
+                token_path = get_api_token_path()
+                token_path.parent.mkdir(parents=True, exist_ok=True)
+                with open(token_path, "w", encoding="utf-8") as f:
                     f.write(token)
-                os.chmod(LOCAL_API_TOKEN_PATH, 0o600)
+                os.chmod(token_path, 0o600)
             except Exception:
                 pass
         return self._ephemeral_api_token
@@ -359,10 +389,12 @@ class Settings(BaseSettings):
         }
         
         try:
+            vault_path = get_llm_vault_path()
+            vault_path.parent.mkdir(parents=True, exist_ok=True)
             encrypted_blob = encrypt_vault_payload(vault_data)
-            with open(LOCAL_LLM_VAULT_PATH, "w", encoding="utf-8") as f:
+            with open(vault_path, "w", encoding="utf-8") as f:
                 json.dump(encrypted_blob, f)
-            os.chmod(LOCAL_LLM_VAULT_PATH, 0o600)
+            os.chmod(vault_path, 0o600)
         except Exception:
             pass  # Silent fail for vault persistence
 
@@ -375,11 +407,16 @@ class Settings(BaseSettings):
         if "pytest" in sys.modules:
             return {}
         
-        if not LOCAL_LLM_VAULT_PATH.exists():
-            return {}
+        vault_path = get_llm_vault_path()
+        if not vault_path.exists():
+            legacy_vault_path = _DEFAULT_VAULT_DIR / ".ofinance_llm_vault.json"
+            if legacy_vault_path.exists():
+                vault_path = legacy_vault_path
+            else:
+                return {}
         
         try:
-            with open(LOCAL_LLM_VAULT_PATH, "r", encoding="utf-8") as f:
+            with open(vault_path, "r", encoding="utf-8") as f:
                 blob = json.load(f)
             return decrypt_vault_payload(blob)
         except Exception:

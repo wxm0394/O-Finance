@@ -24,6 +24,7 @@ from app.core.http_client import managed_http_client
 from app.core.security import (
     SecurityPolicyException,
     is_same_origin_base_url,
+    is_private_llm_endpoints_allowed,
     validate_outbound_url,
 )
 from app.connectors.horizon_manager import horizon_manager
@@ -301,8 +302,9 @@ class AssistantService:
 
         clean_base = target_base_url.rstrip("/")
         allow_loopback = "ollama" in (target_provider or "").lower()
+        allow_private = is_private_llm_endpoints_allowed()
         try:
-            validate_outbound_url(clean_base, allow_loopback=allow_loopback)
+            validate_outbound_url(clean_base, allow_loopback=allow_loopback, allow_private=allow_private)
         except SecurityPolicyException as sec_err:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,

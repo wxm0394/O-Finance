@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from app.core.config import settings
-from app.core.security import SecurityPolicyException, validate_outbound_url
+from app.core.security import SecurityPolicyException, is_private_llm_endpoints_allowed, validate_outbound_url
 from app.services.audit_service import AuditService
 
 
@@ -21,18 +21,17 @@ def _sanitize_dotenv_value(value: str) -> str:
 logger = logging.getLogger(__name__)
 
 
+def _default_http_proxy() -> str:
+    return (os.getenv("HORIZON_HTTP_PROXY") or os.getenv("HTTP_PROXY") or "").strip()
+
+
 def _resolve_default_horizon_dir() -> str:
-    env_dir = os.getenv("HORIZON_PROJECT_DIR")
+    env_dir = os.getenv("HORIZON_PROJECT_DIR", "").strip()
     if env_dir:
         return env_dir
-    preferred = Path("/agent_data/Projects/Horizon")
-    try:
-        preferred.mkdir(parents=True, exist_ok=True)
-        return str(preferred)
-    except OSError:
-        fallback = Path(__file__).resolve().parents[2] / "data" / "horizon"
-        fallback.mkdir(parents=True, exist_ok=True)
-        return str(fallback)
+    fallback = Path(__file__).resolve().parents[2] / "data" / "horizon"
+    fallback.mkdir(parents=True, exist_ok=True)
+    return str(fallback)
 
 
 HORIZON_PROJECT_DIR = _resolve_default_horizon_dir()
@@ -68,8 +67,12 @@ class HorizonManager:
         if settings.active_api_key:
             env_lines.append('OPENAI_API_KEY="' + _sanitize_dotenv_value(settings.active_api_key) + '"\n')
         env_lines.append('OPENAI_BASE_URL="' + _sanitize_dotenv_value(settings.active_base_url) + '"\n')
-        env_lines.append('HTTP_PROXY="' + _sanitize_dotenv_value(os.getenv("HTTP_PROXY", "http://127.0.0.1:7897")) + '"\n')
-        env_lines.append('HTTPS_PROXY="' + _sanitize_dotenv_value(os.getenv("HTTPS_PROXY", "http://127.0.0.1:7897")) + '"\n')
+        http_proxy = _default_http_proxy()
+        https_proxy = (os.getenv("HORIZON_HTTPS_PROXY") or os.getenv("HTTPS_PROXY") or http_proxy).strip()
+        if http_proxy:
+            env_lines.append('HTTP_PROXY="' + _sanitize_dotenv_value(http_proxy) + '"\n')
+        if https_proxy:
+            env_lines.append('HTTPS_PROXY="' + _sanitize_dotenv_value(https_proxy) + '"\n')
         # Filter out empty lines
         env_lines = [line for line in env_lines if line.strip()]
 
@@ -139,7 +142,7 @@ class HorizonManager:
                 "model": config.get("ai", {}).get("model", settings.active_model or settings.ollama_model or "deepseek-ai/DeepSeek-V3"),
                 "base_url": env_data.get("OPENAI_BASE_URL", settings.active_base_url or "https://api.openai.com/v1"),
                 "api_key_masked": masked_key,
-                "http_proxy": env_data.get("HTTP_PROXY", "http://127.0.0.1:7897"),
+                "http_proxy": env_data.get("HTTP_PROXY", _default_http_proxy()),
                 "languages": config.get("ai", {}).get("languages", ["zh", "en"]),
                 "sources": config.get("sources", {})
             },
@@ -183,19 +186,22 @@ class HorizonManager:
             base_url = data.get("base_url", settings.active_base_url or "https://api.siliconflow.cn/v1")
             model = data.get("model", settings.active_model or settings.ollama_model or "deepseek-ai/DeepSeek-V3")
 
-        http_proxy = data.get("http_proxy", "http://127.0.0.1:7897")
+        raw_proxy = data.get("http_proxy")
+        http_proxy = _default_http_proxy() if raw_proxy is None else str(raw_proxy).strip()
+        allow_private = is_private_llm_endpoints_allowed()
         if not inherit and base_url:
-            validate_outbound_url(base_url, allow_loopback=False)
+            validate_outbound_url(base_url, allow_loopback=False, allow_private=allow_private)
         if http_proxy:
-            validate_outbound_url(http_proxy, allow_loopback=True)
+            validate_outbound_url(http_proxy, allow_loopback=True, allow_private=allow_private)
 
         # 1. Update .env safely (prevent .env injection)
         env_lines = []
         if api_key:
             env_lines.append('OPENAI_API_KEY="' + _sanitize_dotenv_value(api_key) + '"\n')
         env_lines.append('OPENAI_BASE_URL="' + _sanitize_dotenv_value(base_url) + '"\n')
-        env_lines.append('HTTP_PROXY="' + _sanitize_dotenv_value(http_proxy) + '"\n')
-        env_lines.append('HTTPS_PROXY="' + _sanitize_dotenv_value(http_proxy) + '"\n')
+        if http_proxy:
+            env_lines.append('HTTP_PROXY="' + _sanitize_dotenv_value(http_proxy) + '"\n')
+            env_lines.append('HTTPS_PROXY="' + _sanitize_dotenv_value(http_proxy) + '"\n')
         # Filter out empty lines
         env_lines = [line for line in env_lines if line.strip()]
 

@@ -28,6 +28,7 @@ from app.core.helix_harness import (
 from app.core.http_client import managed_http_client
 from app.core.security import (
     SecurityPolicyException,
+    is_private_llm_endpoints_allowed,
     is_same_origin_base_url,
     sanitize_untrusted_prompt_data,
     validate_outbound_url,
@@ -39,12 +40,22 @@ from app.services.audit_service import AuditService
 router = APIRouter(prefix="/horizon", tags=["Horizon Briefing Subsystem"])
 
 
+def _resolve_ledger_path() -> Path:
+    configured = Path(os.path.expanduser(settings.beancount_file_path))
+    if configured.is_absolute() or configured.exists():
+        return configured.resolve()
+    repo_candidate = Path(__file__).resolve().parents[4] / configured
+    if repo_candidate.exists():
+        return repo_candidate.resolve()
+    return configured.resolve()
+
+
 class HorizonSaveConfigRequest(BaseModel):
     inherit_ofinance_llm: bool = True
     api_key: Optional[str] = None
     base_url: str = Field(default="https://api.siliconflow.cn/v1")
     model: str = Field(default="deepseek-ai/DeepSeek-V3")
-    http_proxy: str = Field(default="http://127.0.0.1:7897")
+    http_proxy: str = Field(default="")
     languages: List[str] = Field(default_factory=lambda: ["zh", "en"])
     interests: Optional[List[str]] = Field(default_factory=lambda: ["AI Agent", "Linux", "Go", "NVDA", "VOO"])
     sources: Optional[Dict[str, bool]] = Field(default_factory=dict)
@@ -103,7 +114,7 @@ class LiveLLMActionRequest(BaseModel):
     base_url: str = ""
     api_key: str = ""
     model: str = ""
-    proxy_url: str = "http://127.0.0.1:7897"
+    proxy_url: str = ""
     prompt_context: str = ""
 
 
@@ -129,13 +140,17 @@ async def execute_live_llm_action(req: LiveLLMActionRequest) -> Dict[str, Any]:
         }
 
     is_trusted_configured_url = is_same_origin_base_url(base_url, settings.active_base_url)
-    allow_private_env = os.getenv("ALLOW_PRIVATE_LLM_ENDPOINTS", "false").lower() in ("1", "true", "yes")
+    allow_private = is_private_llm_endpoints_allowed()
     is_configured_ollama = (
-        ("ollama" in (settings.llm_provider or "").lower() and is_same_origin_base_url(base_url, settings.ollama_base_url))
-        or allow_private_env
+        "ollama" in (settings.llm_provider or "").lower()
+        and is_same_origin_base_url(base_url, settings.ollama_base_url)
     )
     try:
-        validate_outbound_url(base_url, allow_loopback=is_configured_ollama)
+        validate_outbound_url(
+            base_url,
+            allow_loopback=is_configured_ollama,
+            allow_private=allow_private,
+        )
     except SecurityPolicyException as sec_err:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -209,7 +224,7 @@ async def execute_live_llm_action(req: LiveLLMActionRequest) -> Dict[str, Any]:
                 "- [Finance] Semiconductor supply chain & US Treasury yield shift",
             ]
 
-    ledger_path = Path(__file__).resolve().parents[4] / "ledger" / "main.beancount"
+    ledger_path = _resolve_ledger_path()
     ledger_slice = slice_beancount_context(ledger_path) if is_trusted_configured_url else "[Redacted for untrusted endpoint]"
 
     safe_headlines = sanitize_untrusted_prompt_data("\n".join(headlines), source="hackernews_feed")
@@ -300,7 +315,7 @@ async def get_live_ledger():
     from collections import defaultdict
     from app.ledger.beancount_bridge import BeancountBridgeScaffold
 
-    ledger_path = Path(__file__).resolve().parents[4] / "ledger" / "main.beancount"
+    ledger_path = _resolve_ledger_path()
     raw = ledger_path.read_text(encoding="utf-8", errors="ignore") if ledger_path.exists() else ""
 
     accounts = sorted(set(re.findall(r"^\d{4}-\d{2}-\d{2}\s+open\s+([A-Za-z]+:[A-Za-z0-9:_-]+)", raw, re.M)))
@@ -351,7 +366,7 @@ async def update_live_ledger(
 ):
     from app.ledger.beancount_bridge import BeancountBridgeScaffold, BeancountValidationError
 
-    ledger_path = (Path(__file__).resolve().parents[4] / "ledger" / "main.beancount").resolve()
+    ledger_path = _resolve_ledger_path()
     current = ledger_path.read_text(encoding="utf-8", errors="ignore") if ledger_path.exists() else ""
     target = req.raw_content if req.raw_content.strip() else (current.rstrip() + "\n\n" + req.new_entry.strip() + "\n")
 

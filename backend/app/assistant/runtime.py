@@ -16,6 +16,7 @@ from app.core.security import (
     SecurityGuard,
     SecurityPolicyException,
     sanitize_untrusted_prompt_data,
+    is_private_llm_endpoints_allowed,
     validate_outbound_url,
 )
 from app.schemas.assistant import AssistantTaskMode, ToolStepDto, VALID_TASK_MODES
@@ -314,7 +315,7 @@ class OFinanceAssistantRuntime:
         # 1. Local Ollama Provider
         if "ollama" in prov and active_url:
             try:
-                validate_outbound_url(active_url, allow_loopback=True)
+                validate_outbound_url(active_url, allow_loopback=True, allow_private=is_private_llm_endpoints_allowed())
                 async with managed_http_client(timeout=10.0, follow_redirects=False) as client:
                     resp = await client.post(
                         f"{active_url.rstrip('/')}/api/generate",
@@ -342,7 +343,7 @@ class OFinanceAssistantRuntime:
         if (prov in ("openai_compatible", "openai", "custom") or (active_key and "gemini" not in prov)) and active_key:
             try:
                 base = active_url.rstrip('/')
-                validate_outbound_url(base, allow_loopback=False)
+                validate_outbound_url(base, allow_loopback=False, allow_private=is_private_llm_endpoints_allowed())
                 endpoint = base if base.endswith('/chat/completions') else f"{base}/chat/completions"
                 
                 # Ledger summary context injection

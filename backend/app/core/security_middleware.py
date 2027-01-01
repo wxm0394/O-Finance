@@ -12,15 +12,15 @@ from __future__ import annotations
 
 import base64
 import hmac
-import ipaddress
 import os
 import re
 from typing import Iterable, List, Optional, Tuple
-from urllib.parse import urlparse
 
 from fastapi import Request
 from fastapi.responses import JSONResponse, Response
 from starlette.middleware.base import BaseHTTPMiddleware
+
+from app.core.security import SecurityPolicyException, validate_outbound_url
 
 TICKER_PATTERN = re.compile(r"^[A-Za-z0-9._^-]{1,16}$")
 
@@ -58,44 +58,22 @@ def validate_ticker_symbols(symbols: Iterable[str]) -> List[str]:
 
 def validate_outbound_llm_url(url: str, allow_private: bool = False) -> str:
     """
-    Validates outbound LLM gateway URLs against SSRF attacks:
-    - Restricts scheme to http/https.
-    - Always blocks cloud metadata endpoints & link-local addresses (169.254.0.0/16, fe80::/10).
-    - Blocks loopback/private/CGNAT IPs unless allow_private=True (for local Ollama / Tailscale gateways).
+    Compatibility wrapper delegating to unified `app.core.security.validate_outbound_url`.
+    Always blocks cloud metadata endpoints, embedded credentials, and link-local/multicast/reserved IPs;
+    allows loopback/RFC1918/Tailscale CGNAT gateways only when allow_private=True.
     """
-    if not url or not url.strip():
-        raise SecurityPolicyError("Outbound LLM base_url cannot be empty.")
-
-    cleaned = url.strip()
-    parsed = urlparse(cleaned)
-    if parsed.scheme not in ("http", "https"):
-        raise SecurityPolicyError(f"Invalid URL scheme '{parsed.scheme}'. Only http/https allowed.")
-
-    hostname = (parsed.hostname or "").strip().lower()
-    if not hostname:
-        raise SecurityPolicyError("Invalid URL: missing hostname.")
-
-    if hostname in BLOCKED_METADATA_HOSTS or hostname.endswith(".internal"):
-        raise SecurityPolicyError(f"SSRF Protection: access to metadata/internal host '{hostname}' is blocked.")
-
     try:
-        ip = ipaddress.ip_address(hostname)
-        if ip.is_link_local or ip.is_multicast or ip.is_unspecified:
-            raise SecurityPolicyError(f"SSRF Protection: link-local/special IP '{hostname}' is blocked.")
-        if not allow_private and (ip.is_private or ip.is_loopback or ip.is_reserved):
-            raise SecurityPolicyError(
-                f"SSRF Protection: private/loopback IP '{hostname}' is blocked "
-                "(set ALLOW_PRIVATE_LLM_ENDPOINTS=true to allow local/Tailscale gateways)."
-            )
-    except ValueError:
-        # Hostname is a DNS name rather than literal IP
-        if not allow_private and hostname in ("localhost", "localhost.localdomain"):
-            raise SecurityPolicyError(
-                "SSRF Protection: localhost LLM endpoint is blocked "
-                "(set ALLOW_PRIVATE_LLM_ENDPOINTS=true to allow local Ollama/Switchyard)."
-            )
-
-    return cleaned.rstrip("/")
+        validated = validate_outbound_url(
+            url,
+            allow_loopback=allow_private,
+            allow_private=allow_private,
+        )
+    except SecurityPolicyException as exc:
+        msg = str(exc)
+        if "SSRF Protection" not in msg:
+            msg = f"SSRF Protection: {msg}"
+        raise SecurityPolicyError(msg) from exc
+    return validated.rstrip("/")
 
 
 def _verify_auth_headers(request: Request) -> Tuple[bool, Optional[str]]:

@@ -27,7 +27,7 @@ import {
   CheckCircle2,
   Info,
 } from 'lucide-react';
-import { useOFinanceData, useOFinanceUI } from '../providers/OFinanceContext';
+import { usePreferences, useLedgerData, useGovernance } from '../providers/OFinanceContext';
 import { CurrencyCode } from '../../types';
 import { FX_LAST_UPDATED, SIMULATED_FX_RATES_TO_USD } from '../../utils/finance';
 import { getRuntimeModeFromStorage, setRuntimeModeInStorage } from '../../services/api/client';
@@ -36,27 +36,9 @@ import { CommandPalette } from '../../components/CommandPalette';
 
 export const WorkstationShell: React.FC = () => {
   const { t, locale } = useI18n();
-  const {
-    baseCurrency,
-    setBaseCurrency,
-    settings,
-    updateSettings,
-    approvalTasks,
-    accounts,
-    holdings,
-    transactions,
-    isSyncing,
-    lastGlobalSync,
-    triggerSimulatedSync,
-  } = useOFinanceData();
-  const {
-    globalSearchQuery,
-    setGlobalSearchQuery,
-    toastMessage,
-    dismissToast,
-    privacyMode,
-    togglePrivacyMode,
-  } = useOFinanceUI();
+  const { baseCurrency, setBaseCurrency, settings, updateSettings, globalSearchQuery, setGlobalSearchQuery, toastMessage, dismissToast, privacyMode, togglePrivacyMode } = usePreferences();
+  const { accounts, holdings, transactions, isSyncing, lastGlobalSync, triggerSimulatedSync } = useLedgerData();
+  const { approvalTasks } = useGovernance();
   const deferredSearchQuery = useDeferredValue(globalSearchQuery);
   const runtimeMode = useMemo(() => getRuntimeModeFromStorage(), []);
   const isDemo = runtimeMode === 'DEMO';

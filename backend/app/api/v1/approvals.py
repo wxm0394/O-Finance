@@ -14,6 +14,8 @@ from app.schemas.approval import ApprovalTaskDto, ApprovalDecisionRequestDto
 from app.services.approval_service import ApprovalService
 from app.services.audit_service import AuditService
 
+import logging
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/approvals", tags=["Approvals"])
 
 
@@ -127,7 +129,11 @@ async def approve_approval_task(
         )
     except ValueError as e:
         await session.rollback()
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e)) from e
+        logger.warning("Approval task approve failed for %s: %s", task_id, e)
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Approval task not found or cannot be approved.",
+        ) from e
 
 
 @router.post(
@@ -193,4 +199,8 @@ async def reject_approval_task(
         )
     except ValueError as e:
         await session.rollback()
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e)) from e
+        logger.warning("Approval task reject failed for %s: %s", task_id, e)
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Approval task not found or cannot be rejected.",
+        ) from e

@@ -103,18 +103,20 @@ class HorizonManager:
             json.dump(config, f, indent=2, ensure_ascii=False)
 
         try:
-            from app.core.database import get_db_session
-            async for session in get_db_session():
-                await AuditService.append_entry(
-                    session=session,
-                    category="Connector Config",
-                    actor="SystemOperator",
-                    action="SYNC_HORIZON_FROM_GLOBAL_SETTINGS",
-                    target="HorizonConnector",
-                    severity="INFO",
-                    details={"model": config["ai"]["model"], "base_url": config["ai"]["provider"]}
-                )
-                break
+            from app.core.database import get_session_factory
+            factory = get_session_factory()
+            if factory is not None:
+                async with factory() as session:
+                    await AuditService.append_entry(
+                        session=session,
+                        category="Connector Config",
+                        actor="SystemOperator",
+                        action="SYNC_HORIZON_FROM_GLOBAL_SETTINGS",
+                        target="HorizonConnector",
+                        severity="INFO",
+                        details={"model": config["ai"]["model"], "base_url": config["ai"]["provider"]}
+                    )
+                    await session.commit()
         except Exception as e:
             logger.warning(f"Could not record audit log for Horizon config sync: {e}")
 
@@ -229,18 +231,20 @@ class HorizonManager:
             json.dump(config, f, indent=2, ensure_ascii=False)
 
         try:
-            from app.core.database import get_db_session
-            async for session in get_db_session():
-                await AuditService.append_entry(
-                    session=session,
-                    category="Connector Config",
-                    actor="SystemOperator",
-                    action="UPDATE_HORIZON_CONFIG",
-                    target="HorizonConnector",
-                    severity="INFO",
-                    details={"inherit": inherit, "model": model}
-                )
-                break
+            from app.core.database import get_session_factory
+            factory = get_session_factory()
+            if factory is not None:
+                async with factory() as session:
+                    await AuditService.append_entry(
+                        session=session,
+                        category="Connector Config",
+                        actor="SystemOperator",
+                        action="UPDATE_HORIZON_CONFIG",
+                        target="HorizonConnector",
+                        severity="INFO",
+                        details={"inherit": inherit, "model": model}
+                    )
+                    await session.commit()
         except Exception as e:
             logger.warning(f"Could not record audit log for Horizon config update: {e}")
 

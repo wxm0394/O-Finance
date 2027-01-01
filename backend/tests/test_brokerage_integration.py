@@ -101,18 +101,36 @@ async def test_save_brokerage_config_api(async_client):
 
 
 async def test_schwab_oauth_flow_api(async_client):
-    """Test Schwab auth URL generation and callback handling."""
+    """Test Schwab auth URL generation (with URL-encoded params & state) and CSRF-verified callback."""
+    from urllib.parse import parse_qs, urlparse
+
     # 1. Get Auth URL
     auth_resp = await async_client.get("/api/v1/brokerage/schwab/auth-url")
     assert auth_resp.status_code == status.HTTP_200_OK
-    assert "auth_url" in auth_resp.json()
-    assert "response_type=code" in auth_resp.json()["auth_url"]
+    auth_url = auth_resp.json()["auth_url"]
+    assert "response_type=code" in auth_url
+    parsed = urlparse(auth_url)
+    qs = parse_qs(parsed.query)
+    assert "state" in qs and len(qs["state"][0]) >= 16
+    state_token = qs["state"][0]
 
-    # 2. Handle OAuth Callback
-    cb_resp = await async_client.get("/api/v1/brokerage/schwab/callback?code=mock_oauth_code_123")
+    # 2. Callback without valid state must be rejected (CSRF protection)
+    bad_cb = await async_client.get("/api/v1/brokerage/schwab/callback?code=mock_oauth_code_123&state=invalid")
+    assert bad_cb.status_code == status.HTTP_400_BAD_REQUEST
+
+    # 3. Callback with valid state succeeds once
+    cb_resp = await async_client.get(
+        f"/api/v1/brokerage/schwab/callback?code=mock_oauth_code_123&state={state_token}"
+    )
     assert cb_resp.status_code == status.HTTP_200_OK
     data = cb_resp.json()
     assert data["status"] == "CONNECTED"
+
+    # 4. Replaying the same state must fail
+    replay_cb = await async_client.get(
+        f"/api/v1/brokerage/schwab/callback?code=mock_oauth_code_123&state={state_token}"
+    )
+    assert replay_cb.status_code == status.HTTP_400_BAD_REQUEST
 
 
 async def test_get_positions_api(async_client):

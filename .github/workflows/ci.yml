@@ -6,6 +6,9 @@ on:
   pull_request:
     branches: [ main, master ]
 
+permissions:
+  contents: read
+
 jobs:
   frontend-verify:
     name: Frontend Verification (Bun + Vite)
@@ -80,7 +83,7 @@ jobs:
 
       - name: Verify Python syntax
         run: |
-          python -m py_compile app/main.py app/core/*.py app/schemas/*.py app/models/*.py app/services/*.py app/api/v1/*.py app/assistant/*.py app/ledger/*.py tests/*.py migrations/*.py migrations/versions/*.py
+          python -m py_compile app/main.py app/core/*.py app/schemas/*.py app/models/*.py app/services/*.py app/api/v1/*.py app/assistant/*.py app/connectors/*.py app/ledger/*.py app/quant/*.py tests/*.py migrations/*.py migrations/versions/*.py
 
       - name: Run database migrations via Alembic
         run: |

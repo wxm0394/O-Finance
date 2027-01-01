@@ -174,10 +174,11 @@ async def execute_live_llm_action(req: LiveLLMActionRequest) -> Dict[str, Any]:
                     "harness_health": get_harness_health_snapshot(model_spec),
                 }
         except Exception as e:
+            logger.warning("Failed to fetch Horizon model list: %s", e)
             return {
                 "ok": False,
                 "models": [],
-                "error": str(e),
+                "error": "Failed to reach configured LLM endpoint.",
                 "harness_health": get_harness_health_snapshot(model_spec),
             }
 
@@ -201,8 +202,8 @@ async def execute_live_llm_action(req: LiveLLMActionRequest) -> Dict[str, Any]:
                         if ir.status_code == 200 and ir.json():
                             d = ir.json()
                             headlines.append(f"- [HN {d.get('score', 100)}] {d.get('title')}")
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Hacker News headline fetch failed, using fallback headlines: %s", exc)
         if not headlines:
             headlines = [
                 "- [Tech] Open-source LLM inference & agent harness optimization",
@@ -326,13 +327,13 @@ async def get_live_ledger():
         for line in trace_path.read_text(encoding="utf-8", errors="ignore").splitlines()[-50:]:
             try:
                 traces.append(json.loads(line))
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Skipping malformed harness trace line: %s", exc)
 
     check = await asyncio.to_thread(BeancountBridgeScaffold.run_bean_check_text, raw)
     return {
         "ok": True,
-        "path": str(ledger_path),
+        "path": ledger_path.name,
         "bean_check_valid": check.get("valid", False),
         "errors": check.get("errors", []),
         "accounts": [{"account": k, "balances": dict(v)} for k, v in sorted(balances.items())]

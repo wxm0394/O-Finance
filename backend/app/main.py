@@ -8,7 +8,7 @@ import os
 from pathlib import Path
 from contextlib import asynccontextmanager
 from typing import AsyncGenerator
-from fastapi import FastAPI, Request, status
+from fastapi import FastAPI, HTTPException, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
@@ -115,7 +115,8 @@ async def healthz() -> HealthCheckDto:
 
 # Host SPA Frontend (dist/) when directory exists
 project_root = Path(__file__).resolve().parent.parent.parent
-dist_dir = project_root / "dist"
+_dist_override = os.getenv("OFINANCE_DIST_DIR", "").strip()
+dist_dir = Path(_dist_override) if _dist_override else (project_root / "dist")
 assets_dir = dist_dir / "assets"
 
 if assets_dir.is_dir():
@@ -127,7 +128,12 @@ async def spa_catch_all(request: Request, full_path: str):
     Catch-all router for SPA frontend.
     Returns dist/index.html for client-side routing unless API/docs endpoints or non-HTML API root request.
     """
-    if full_path.startswith("api/") or full_path == "healthz" or full_path in ("docs", "redoc", "openapi.json"):
+    if full_path.startswith("api/") or full_path == "api":
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="API endpoint not found.",
+        )
+    if full_path == "healthz" or full_path in ("docs", "redoc", "openapi.json"):
         return {
             "system": "O-Finance Private Financial OS",
             "version": "0.4.0",

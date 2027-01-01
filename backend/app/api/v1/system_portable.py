@@ -8,6 +8,7 @@ import asyncio
 import hashlib
 import hmac
 import json
+import logging
 import os
 import tempfile
 from datetime import datetime, timezone
@@ -26,6 +27,7 @@ from app.models.audit import AuditLogModel
 from app.services.approval_service import ApprovalService
 from app.services.audit_service import AuditService
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/system", tags=["System Portable"])
 
 
@@ -159,9 +161,10 @@ async def export_snapshot() -> ExportSnapshotResponse:
     beancount_file_path = settings.beancount_file_path
     expanded_path = os.path.expanduser(beancount_file_path)
     if not os.path.exists(expanded_path):
+        logger.warning("Beancount ledger file not found during export: %s", expanded_path)
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Beancount ledger file not found at: {expanded_path}",
+            detail="Beancount ledger file not found.",
         )
     
     with open(expanded_path, "r", encoding="utf-8") as f:
@@ -176,11 +179,16 @@ async def export_snapshot() -> ExportSnapshotResponse:
     
     audit_logs: List[Dict[str, Any]] = []
     approval_tasks: List[Dict[str, Any]] = []
+    audit_chain_verified = True
     
     # Query audit logs and approval tasks if database is available
     factory = get_session_factory()
     if factory is not None:
         async with factory() as session:
+            chain_ok, chain_err = await AuditService.verify_database_chain(session)
+            audit_chain_verified = bool(chain_ok)
+            if not chain_ok:
+                logger.warning("Export snapshot detected broken audit hash chain: %s", chain_err)
             result = await session.execute(select(AuditLogModel))
             audit_models = result.scalars().all()
             audit_logs = [
@@ -219,7 +227,7 @@ async def export_snapshot() -> ExportSnapshotResponse:
     # Build manifest
     manifest = SnapshotManifest(
         ledger_sha256=ledger_sha256,
-        audit_chain_verified=bean_check.get("valid", True),
+        audit_chain_verified=audit_chain_verified,
         record_count=bean_check.get("posting_count", 0),
         timestamp=datetime.now(timezone.utc).isoformat(),
         version="1.0.0",
@@ -312,9 +320,10 @@ async def verify_snapshot(request: VerifySnapshotRequest) -> VerifySnapshotRespo
     except BeancountValidationError as sec_err:
         beancount_valid = False
         errors.append(str(sec_err))
-    except Exception as e:
+    except Exception:
+        logger.exception("Unexpected error during Beancount syntax validation")
         beancount_valid = False
-        errors.append(f"Beancount syntax check error: {str(e)}")
+        errors.append("Beancount syntax check failed due to an internal error.")
     
     # (c) SHA-256 audit log hash chain continuity and content integrity
     audit_chain_valid = True
@@ -365,9 +374,10 @@ async def verify_snapshot(request: VerifySnapshotRequest) -> VerifySnapshotRespo
                         if not chain_valid:
                             audit_chain_valid = False
                             errors.append(f"Audit log hash chain broken: {chain_error}")
-    except Exception as e:
+    except Exception:
+        logger.exception("Unexpected error during audit chain verification")
         audit_chain_valid = False
-        errors.append(f"Audit chain verification error: {str(e)}")
+        errors.append("Audit chain verification failed due to an internal error.")
     
     return VerifySnapshotResponse(
         sha256_match=sha256_match,
@@ -503,7 +513,8 @@ async def restore_snapshot(request: RestoreSnapshotRequest) -> RestoreSnapshotRe
             target_beancount_file=str(target_path),
         )
     except Exception as e:
+        logger.exception("Failed to replace ledger file during snapshot restore")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to replace ledger file during restore: {str(e)}",
+            detail="Failed to replace ledger file during restore.",
         ) from e

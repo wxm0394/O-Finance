@@ -7,6 +7,7 @@ true realized trade win-rate/profit-factor accounting, active-exposure Sharpe/So
 Calmar/CVaR tail risk metrics, Monte Carlo stress testing, and Walk-Forward validation.
 """
 
+import logging
 import math
 import random
 import re
@@ -179,6 +180,7 @@ def load_ohlcv_data(
         return {}
     p_path = pathlib.Path(parquet_dir)
     if duckdb is not None and p_path.exists() and p_path.is_dir():
+        conn = None
         try:
             conn = duckdb.connect(database=":memory:")
             parquet_files = list(p_path.glob("*.parquet"))
@@ -192,7 +194,6 @@ def load_ohlcv_data(
                 """
                 params = [str(p_path / "*.parquet"), *symbols, start_date, end_date]
                 df = conn.execute(query, params).df()
-                conn.close()
 
                 if not df.empty:
                     result: Dict[str, List[Dict[str, Any]]] = {}
@@ -202,8 +203,16 @@ def load_ohlcv_data(
                             result[sym] = sym_df.to_dict(orient="records")
                     if result:
                         return result
-        except Exception:
-            pass
+        except Exception as exc:
+            logging.getLogger(__name__).warning(
+                "DuckDB parquet load failed, falling back to synthetic OHLCV: %s", exc
+            )
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
 
     return generate_synthetic_ohlcv(symbols=symbols, start_date=start_date, end_date=end_date)
 

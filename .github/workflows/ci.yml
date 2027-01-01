@@ -82,6 +82,9 @@ jobs:
         run: |
           python -m py_compile app/main.py app/core/*.py app/schemas/*.py app/models/*.py app/services/*.py app/api/v1/*.py app/assistant/*.py app/ledger/*.py tests/*.py migrations/*.py migrations/versions/*.py
 
+      - name: Run Ruff lint checks
+        run: ruff check app tests migrations
+
       - name: Run database migrations via Alembic
         run: |
           alembic upgrade head

@@ -1,8 +1,8 @@
 /**
- * Unified API Client Abstraction for O-Finance v0.3.1
+ * Unified API Client Abstraction for O-Finance v0.4.0
  * - Operates in two explicit, non-overlapping modes:
  *   1. `DEMO` (`VITE_DEMO_MODE !== 'false'`): Uses local deterministic Demo Adapter. Never claims live LLM connectivity or verified API keys.
- *   2. `LOCAL_FASTAPI` (`VITE_DEMO_MODE === 'false'`): Connects to the local Python FastAPI + Pydantic AI + Gemini backend (`http://127.0.0.1:8000`).
+ *   2. `LOCAL_FASTAPI` (`VITE_DEMO_MODE === 'false'`): Connects to the FastAPI backend (same-origin in production container or `http://127.0.0.1:8000` in local dev/desktop).
  */
 
 export type BackendRuntimeMode = 'DEMO' | 'LOCAL_FASTAPI';
@@ -57,13 +57,40 @@ export function setRuntimeModeInStorage(mode: 'demo' | 'live'): void {
 }
 
 /**
- * Normalizes the API Base URL so that both `http://127.0.0.1:8000` and `http://127.0.0.1:8000/api/v1`
- * resolve without double-prefixing `/api/v1/api/v1`.
+ * Resolves the default API base URL:
+ * - Honors explicit `VITE_API_BASE_URL` (including empty string `""` for same-origin relative URLs).
+ * - In browser production/hosted contexts (non-Vite-dev HTTP/HTTPS), defaults to `""` (same-origin)
+ *   so requests work behind Tailscale/reverse proxies and automatically carry Basic Auth credentials.
+ * - Falls back to `http://127.0.0.1:8000` in Vite dev server, Electron `file://`, and Node test runtimes.
+ */
+export function resolveDefaultApiBaseUrl(
+  envBaseUrl: string | undefined = env.VITE_API_BASE_URL
+): string {
+  if (envBaseUrl !== undefined) {
+    return envBaseUrl.trim().replace(/\/+$/, '');
+  }
+  if (typeof window !== 'undefined' && window.location) {
+    const { protocol, port } = window.location;
+    const isHttp = protocol === 'http:' || protocol === 'https:';
+    const isViteDev = port === '5173' || port === '3000';
+    if (isHttp && !isViteDev) {
+      return '';
+    }
+  }
+  return 'http://127.0.0.1:8000';
+}
+
+/**
+ * Normalizes the API Base URL so that `""` (same-origin), `http://127.0.0.1:8000`,
+ * and `http://127.0.0.1:8000/api/v1` all resolve cleanly without double-prefixing `/api/v1/api/v1`.
  */
 export function resolveEndpointUrl(baseUrl: string, endpoint: string): string {
   const cleanBase = baseUrl.trim().replace(/\/+$/, '');
   const cleanEndpoint = endpoint.trim().replace(/^\/+/, '');
 
+  if (!cleanBase) {
+    return `/${cleanEndpoint}`;
+  }
   if (cleanBase.endsWith('/api/v1') && cleanEndpoint.startsWith('api/v1/')) {
     return `${cleanBase}/${cleanEndpoint.slice('api/v1/'.length)}`;
   }
@@ -77,7 +104,7 @@ export const apiClientConfig: ApiClientConfig = {
   get runtimeMode() {
     return getRuntimeModeFromStorage();
   },
-  baseUrl: (env.VITE_API_BASE_URL || 'http://127.0.0.1:8000').trim().replace(/\/+$/, ''),
+  baseUrl: resolveDefaultApiBaseUrl(),
   clientVersion: 'Desktop-Web-v0.4.0',
 };
 
@@ -119,6 +146,7 @@ export class ApiClient {
     const apiToken = desktopToken || storedToken || env.VITE_OFINANCE_API_TOKEN || null;
 
     const res = await fetch(fullUrl, {
+      credentials: 'same-origin',
       ...options,
       headers: {
         'Content-Type': 'application/json',

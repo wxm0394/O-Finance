@@ -15,7 +15,7 @@ import hmac
 import ipaddress
 import os
 import re
-from typing import Iterable, List
+from typing import Iterable, List, Optional, Tuple
 from urllib.parse import urlparse
 
 from fastapi import Request
@@ -98,52 +98,65 @@ def validate_outbound_llm_url(url: str, allow_private: bool = False) -> str:
     return cleaned.rstrip("/")
 
 
-def _verify_auth_headers(request: Request) -> bool:
+def _verify_auth_headers(request: Request) -> Tuple[bool, Optional[str]]:
     """
-    Checks optional OFINANCE_ACCESS_TOKEN and/or OFINANCE_BASIC_AUTH_USER+PASS.
-    If neither is configured, authentication is disabled (local desktop/test mode).
+    Checks optional OFINANCE_ACCESS_TOKEN, OFINANCE_API_TOKEN, and/or OFINANCE_BASIC_AUTH_USER+PASS.
+    Returns (allowed, auth_method):
+    - If no private-cloud gate (Basic Auth or Access Token) is configured, returns (True, None)
+      so downstream `require_api_auth` handles API token enforcement.
+    - If a private-cloud gate is configured and credentials match, returns (True, method).
+    - If a private-cloud gate is configured and credentials fail, returns (False, None).
     """
     access_token = os.getenv("OFINANCE_ACCESS_TOKEN", "").strip()
+    api_token = os.getenv("OFINANCE_API_TOKEN", "").strip()
     basic_user = os.getenv("OFINANCE_BASIC_AUTH_USER", "").strip()
     basic_pass = os.getenv("OFINANCE_BASIC_AUTH_PASS", "").strip()
 
-    auth_enabled = bool(access_token or (basic_user and basic_pass))
-    if not auth_enabled:
-        return True
+    private_cloud_gate_enabled = bool(access_token or (basic_user and basic_pass))
+    if not private_cloud_gate_enabled:
+        return True, None
 
-    # 1. Check X-OFinance-Token or Authorization: Bearer <token>
-    if access_token:
-        header_token = request.headers.get("x-ofinance-token", "").strip()
-        if header_token and hmac.compare_digest(header_token, access_token):
-            return True
-        auth_hdr = request.headers.get("authorization", "")
-        if auth_hdr.lower().startswith("bearer "):
-            bearer_val = auth_hdr[7:].strip()
-            if hmac.compare_digest(bearer_val, access_token):
-                return True
+    # 1. Check X-OFinance-Token or Authorization: Bearer <token> against configured tokens
+    candidate_tokens = [
+        ("access_token", access_token),
+        ("api_token", api_token),
+    ]
+    header_token = request.headers.get("x-ofinance-token", "").strip()
+    auth_hdr = request.headers.get("authorization", "")
+    bearer_val = auth_hdr[7:].strip() if auth_hdr.lower().startswith("bearer ") else ""
+
+    for method, expected in candidate_tokens:
+        if not expected:
+            continue
+        if header_token and hmac.compare_digest(header_token, expected):
+            return True, method
+        if bearer_val and hmac.compare_digest(bearer_val, expected):
+            return True, method
 
     # 2. Check HTTP Basic Auth
-    if basic_user and basic_pass:
-        auth_hdr = request.headers.get("authorization", "")
-        if auth_hdr.lower().startswith("basic "):
-            try:
-                decoded = base64.b64decode(auth_hdr[6:].strip()).decode("utf-8")
-                req_user, sep, req_pass = decoded.partition(":")
-                if sep and hmac.compare_digest(req_user, basic_user) and hmac.compare_digest(req_pass, basic_pass):
-                    return True
-            except Exception:
-                return False
+    if basic_user and basic_pass and auth_hdr.lower().startswith("basic "):
+        try:
+            decoded = base64.b64decode(auth_hdr[6:].strip()).decode("utf-8")
+            req_user, sep, req_pass = decoded.partition(":")
+            if sep and hmac.compare_digest(req_user, basic_user) and hmac.compare_digest(req_pass, basic_pass):
+                return True, "basic"
+        except Exception:
+            return False, None
 
-    return False
+    return False, None
 
 
 class SecurityHardeningMiddleware(BaseHTTPMiddleware):
     """Enforces optional private-cloud authentication and attaches defensive HTTP security headers."""
 
     async def dispatch(self, request: Request, call_next) -> Response:
+        request.state.private_cloud_authenticated = False
+        request.state.authenticated_via = None
+
         # Allow container healthcheck without credentials
         if request.url.path != "/healthz" and request.method != "OPTIONS":
-            if not _verify_auth_headers(request):
+            allowed, auth_method = _verify_auth_headers(request)
+            if not allowed:
                 basic_enabled = bool(
                     os.getenv("OFINANCE_BASIC_AUTH_USER", "").strip()
                     and os.getenv("OFINANCE_BASIC_AUTH_PASS", "").strip()
@@ -154,6 +167,9 @@ class SecurityHardeningMiddleware(BaseHTTPMiddleware):
                     content={"detail": "Authentication required for O-Finance Private Cloud."},
                     headers=headers,
                 )
+            if auth_method is not None:
+                request.state.private_cloud_authenticated = True
+                request.state.authenticated_via = auth_method
 
         response = await call_next(request)
         response.headers.setdefault("X-Content-Type-Options", "nosniff")

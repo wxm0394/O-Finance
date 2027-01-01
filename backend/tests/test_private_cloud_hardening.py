@@ -4,6 +4,7 @@ import base64
 import pytest
 from httpx import AsyncClient
 
+from app.core.config import settings
 from app.core.security_middleware import (
     validate_outbound_llm_url,
     sanitize_env_value,
@@ -69,3 +70,77 @@ async def test_private_cloud_auth_gate_and_security_headers(async_client: AsyncC
         headers={"Authorization": f"Basic {b64_cred}"},
     )
     assert basic_resp.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_production_private_cloud_auth_unified_without_split_brain(
+    async_client: AsyncClient, monkeypatch
+):
+    """
+    Regression test for P0 auth split-brain:
+    In APP_ENV=production with docker-compose.prod.yml (Basic Auth and/or OFINANCE_ACCESS_TOKEN,
+    no OFINANCE_API_TOKEN), authenticated requests must pass BOTH SecurityHardeningMiddleware
+    and require_api_auth without triggering a spurious 401.
+    """
+    monkeypatch.setattr(settings, "app_env", "production")
+    monkeypatch.setattr(settings, "require_api_auth", True)
+    monkeypatch.setattr(settings, "api_auth_token", None)
+    monkeypatch.delenv("OFINANCE_API_TOKEN", raising=False)
+    monkeypatch.setenv("OFINANCE_BASIC_AUTH_USER", "wxm0394")
+    monkeypatch.setenv("OFINANCE_BASIC_AUTH_PASS", "prod-secret-pass")
+    monkeypatch.setenv("OFINANCE_ACCESS_TOKEN", "prod-access-tok-123")
+
+    # 1. Unauthenticated fails closed with 401
+    unauth = await async_client.get("/api/v1/quant/strategies")
+    assert unauth.status_code == 401
+
+    # 2. HTTP Basic Auth passes both middleware and require_api_auth
+    b64_cred = base64.b64encode(b"wxm0394:prod-secret-pass").decode("ascii")
+    basic_resp = await async_client.get(
+        "/api/v1/quant/strategies",
+        headers={"Authorization": f"Basic {b64_cred}"},
+    )
+    assert basic_resp.status_code == 200
+
+    # 3. OFINANCE_ACCESS_TOKEN works via both Bearer and X-OFinance-Token
+    bearer_resp = await async_client.get(
+        "/api/v1/quant/strategies",
+        headers={"Authorization": "Bearer prod-access-tok-123"},
+    )
+    assert bearer_resp.status_code == 200
+
+    header_resp = await async_client.get(
+        "/api/v1/quant/strategies",
+        headers={"X-OFinance-Token": "prod-access-tok-123"},
+    )
+    assert header_resp.status_code == 200
+
+    # 4. Wrong credentials are rejected with 401
+    bad_cred = base64.b64encode(b"wxm0394:wrong-pass").decode("ascii")
+    bad_resp = await async_client.get(
+        "/api/v1/quant/strategies",
+        headers={"Authorization": f"Basic {bad_cred}"},
+    )
+    assert bad_resp.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_production_without_private_cloud_gate_remains_fail_closed(
+    async_client: AsyncClient, monkeypatch
+):
+    """When Basic Auth & Access Token are unset in production, require_api_auth still fails closed."""
+    monkeypatch.setattr(settings, "app_env", "production")
+    monkeypatch.setattr(settings, "require_api_auth", True)
+    monkeypatch.setattr(settings, "api_auth_token", "explicit-prod-api-token")
+    monkeypatch.delenv("OFINANCE_BASIC_AUTH_USER", raising=False)
+    monkeypatch.delenv("OFINANCE_BASIC_AUTH_PASS", raising=False)
+    monkeypatch.delenv("OFINANCE_ACCESS_TOKEN", raising=False)
+
+    unauth = await async_client.get("/api/v1/quant/strategies")
+    assert unauth.status_code == 401
+
+    ok = await async_client.get(
+        "/api/v1/quant/strategies",
+        headers={"Authorization": "Bearer explicit-prod-api-token"},
+    )
+    assert ok.status_code == 200

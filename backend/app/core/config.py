@@ -292,14 +292,17 @@ class Settings(BaseSettings):
 
     def get_effective_api_token(self) -> Optional[str]:
         """
-        Returns configured OFINANCE_API_TOKEN.
+        Returns configured OFINANCE_API_TOKEN (or OFINANCE_ACCESS_TOKEN fallback).
         In non-test environments, if unconfigured, generates and caches a random
         cryptographic token (persisted only to a 0600 local file).
-        In test environment without OFINANCE_API_TOKEN, returns None so legacy test fixtures work
-        unless a test explicitly configures api_auth_token.
+        In test environment without OFINANCE_API_TOKEN/OFINANCE_ACCESS_TOKEN, returns None
+        so legacy test fixtures work unless a test explicitly configures a token.
         """
         if self.api_auth_token and self.api_auth_token.strip():
             return self.api_auth_token.strip()
+        access_token = os.getenv("OFINANCE_ACCESS_TOKEN", "").strip()
+        if access_token:
+            return access_token
         if self.app_env == "test":
             return None
         if self._ephemeral_api_token is None:

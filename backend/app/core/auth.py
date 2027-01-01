@@ -1,6 +1,7 @@
 """
 O-Finance API Authentication Dependency
-Enforces Bearer / X-OFinance-Token authentication across all /api/v1/* endpoints.
+Enforces Bearer / X-OFinance-Token authentication across all /api/v1/* endpoints,
+and honors verified Private Cloud gate credentials from SecurityHardeningMiddleware.
 """
 
 import hmac
@@ -28,12 +29,20 @@ def extract_api_token(request: Request) -> Optional[str]:
 async def require_api_auth(request: Request) -> str:
     """
     Fail-closed API authentication guard.
-    - In non-test environments (development, production, desktop): ALWAYS enforces a valid token.
-      If OFINANCE_API_TOKEN is not explicitly configured, settings.get_effective_api_token()
-      generates a cryptographically random runtime token written only to a 0600 local file.
+    - If SecurityHardeningMiddleware already verified a configured Private Cloud credential
+      (HTTP Basic Auth, OFINANCE_ACCESS_TOKEN, or OFINANCE_API_TOKEN), honors that identity
+      so Private Cloud deployments do not suffer a 401 split-brain.
+    - Otherwise in non-test environments (development, production, desktop): ALWAYS enforces a valid token.
+      If OFINANCE_API_TOKEN / OFINANCE_ACCESS_TOKEN is not explicitly configured,
+      settings.get_effective_api_token() generates a cryptographically random runtime token
+      written only to a 0600 local file.
     - In test environment: enforces token whenever OFINANCE_API_TOKEN is configured;
       allows unauthenticated test fixtures only when no token is configured in test mode.
     """
+    if getattr(request.state, "private_cloud_authenticated", False):
+        auth_via = getattr(request.state, "authenticated_via", "private-cloud")
+        return f"authenticated-{auth_via}"
+
     if not settings.require_api_auth and settings.app_env == "test":
         return "test-auth-disabled"
 

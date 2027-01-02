@@ -24,33 +24,12 @@ export const AccountingPage: React.FC = () => {
   const { baseCurrency, settings, showToast } = usePreferences();
   const { accounts, journalEntries, wealthSummary, approveJournalDraft, rejectJournalDraft } = useLedgerData();
 
-  const {
-    activeView,
-    setActiveView,
-    expandedEntryId,
-    setExpandedEntryId,
-    favaModalOpen,
-    setFavaModalOpen,
-    selectedCurrencyFilter,
-    setSelectedCurrencyFilter,
-    includeDraftsInTrialBalance,
-    setIncludeDraftsInTrialBalance,
-    csvImportResult,
-    setCsvImportResult,
-    isImportingCsv,
-    handleImportSampleCsv,
-    pendingDrafts,
-    trialBalanceResult,
-    filteredAccountRows,
-    activeCurrencySummary,
-    currentViewDebits,
-    currentViewCredits,
-  } = useAccountingLedger({ journalEntries, baseCurrency, showToast });
+  const ledger = useAccountingLedger({ journalEntries, baseCurrency, showToast });
 
   const viewTabs: { id: AccountingView; label: string; icon: typeof BookOpen }[] = [
     { id: 'ledger', label: '1. Account Hierarchy & Journal Entries', icon: BookOpen },
     { id: 'statements', label: '2. Trial Balance, Balance Sheet & Income Statement', icon: FileSpreadsheet },
-    { id: 'reconciliation', label: `3. Reconciliation Status & Drafts (${pendingDrafts.length} Pending)`, icon: Scale },
+    { id: 'reconciliation', label: `3. Reconciliation Status & Drafts (${ledger.pendingDrafts.length} Pending)`, icon: Scale },
   ];
 
   return (
@@ -77,17 +56,17 @@ export const AccountingPage: React.FC = () => {
 
           <button
             type="button"
-            disabled={isImportingCsv}
-            onClick={handleImportSampleCsv}
+            disabled={ledger.isImportingCsv}
+            onClick={ledger.handleImportSampleCsv}
             className="px-3 py-1.5 rounded bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-medium flex items-center gap-1.5"
           >
             <Upload className="w-3.5 h-3.5" />
-            <span>{isImportingCsv ? 'Importing...' : 'Batch Import CSV Statement'}</span>
+            <span>{ledger.isImportingCsv ? 'Importing...' : 'Batch Import CSV Statement'}</span>
           </button>
 
           <button
             type="button"
-            onClick={() => setFavaModalOpen(true)}
+            onClick={() => ledger.setFavaModalOpen(true)}
             className="px-3 py-1.5 rounded bg-blue-600 hover:bg-blue-500 text-white text-xs font-medium flex items-center gap-1.5"
           >
             <span>Open Fava ({settings.favaUrl})</span>
@@ -96,17 +75,17 @@ export const AccountingPage: React.FC = () => {
         </div>
       </div>
 
-      {csvImportResult && (
+      {ledger.csvImportResult && (
         <div className="p-3 rounded bg-blue-500/10 border border-blue-500/30 text-xs font-mono flex items-center justify-between text-blue-800 dark:text-blue-300">
           <div className="flex items-center gap-3">
             <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
             <span>
-              <strong>CSV Import Batch Result:</strong> Total {csvImportResult.totalRows} entries processed. {csvImportResult.postedCount} posted directly to Beancount, {csvImportResult.queuedCount} queued to Approval Inbox.
+              <strong>CSV Import Batch Result:</strong> Total {ledger.csvImportResult.totalRows} entries processed. {ledger.csvImportResult.postedCount} posted directly to Beancount, {ledger.csvImportResult.queuedCount} queued to Approval Inbox.
             </span>
           </div>
           <button
             type="button"
-            onClick={() => setCsvImportResult(null)}
+            onClick={() => ledger.setCsvImportResult(null)}
             className="text-slate-400 hover:text-slate-200"
           >
             ✕
@@ -125,9 +104,9 @@ export const AccountingPage: React.FC = () => {
               <button
                 key={tab.id}
                 type="button"
-                onClick={() => setActiveView(tab.id)}
+                onClick={() => ledger.setActiveView(tab.id)}
                 className={`px-3 py-1.5 rounded flex items-center gap-1.5 transition-colors ${
-                  activeView === tab.id
+                  ledger.activeView === tab.id
                     ? 'bg-slate-900 text-white dark:bg-blue-600'
                     : 'bg-white dark:bg-[#0F1420] border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                 }`}
@@ -144,44 +123,54 @@ export const AccountingPage: React.FC = () => {
       </div>
 
       <BookkeepingPipelinePanel
-        pendingDrafts={pendingDrafts}
+        pendingDrafts={ledger.pendingDrafts}
         onApproveDraft={approveJournalDraft}
         onRejectDraft={rejectJournalDraft}
       />
 
-      {activeView === 'ledger' && (
+      {ledger.activeView === 'ledger' && (
         <LedgerHierarchyView
-          journalEntries={journalEntries}
-          expandedEntryId={expandedEntryId}
-          onToggleExpand={(entryId) => setExpandedEntryId(expandedEntryId === entryId ? null : entryId)}
+          journalEntries={ledger.filteredJournalEntries}
+          groupedEntries={ledger.groupedJournalEntries}
+          timeFilter={ledger.timeFilter}
+          onTimeFilterChange={ledger.setTimeFilter}
+          groupInterval={ledger.journalGroupInterval}
+          onGroupIntervalChange={ledger.setJournalGroupInterval}
+          expandedEntryId={ledger.expandedEntryId}
+          onToggleExpand={(entryId) =>
+            ledger.setExpandedEntryId(ledger.expandedEntryId === entryId ? null : entryId)
+          }
           onRunBeanCheck={() =>
-            showToast('Simulated bean-check: All 9 journal entries balance to 0.00.', 'success')
+            showToast(
+              `Simulated bean-check: All ${ledger.filteredJournalEntries.length} journal entries balance to 0.00.`,
+              'success'
+            )
           }
         />
       )}
 
-      {activeView === 'statements' && (
+      {ledger.activeView === 'statements' && (
         <FinancialStatementsView
           baseCurrency={baseCurrency}
-          trialBalanceResult={trialBalanceResult}
-          filteredAccountRows={filteredAccountRows}
-          activeCurrencySummary={activeCurrencySummary}
-          selectedCurrencyFilter={selectedCurrencyFilter}
-          onSelectCurrencyFilter={setSelectedCurrencyFilter}
-          includeDraftsInTrialBalance={includeDraftsInTrialBalance}
-          onToggleIncludeDrafts={setIncludeDraftsInTrialBalance}
-          currentViewDebits={currentViewDebits}
-          currentViewCredits={currentViewCredits}
+          trialBalanceResult={ledger.trialBalanceResult}
+          filteredAccountRows={ledger.filteredAccountRows}
+          activeCurrencySummary={ledger.activeCurrencySummary}
+          selectedCurrencyFilter={ledger.selectedCurrencyFilter}
+          onSelectCurrencyFilter={ledger.setSelectedCurrencyFilter}
+          includeDraftsInTrialBalance={ledger.includeDraftsInTrialBalance}
+          onToggleIncludeDrafts={ledger.setIncludeDraftsInTrialBalance}
+          currentViewDebits={ledger.currentViewDebits}
+          currentViewCredits={ledger.currentViewCredits}
         />
       )}
 
-      {activeView === 'reconciliation' && <ReconciliationView accounts={accounts} />}
+      {ledger.activeView === 'reconciliation' && <ReconciliationView accounts={accounts} />}
 
-      {favaModalOpen && (
+      {ledger.favaModalOpen && (
         <FavaIntegrationModal
           favaUrl={settings.favaUrl}
           beancountFilePath={settings.beancountFilePath}
-          onClose={() => setFavaModalOpen(false)}
+          onClose={() => ledger.setFavaModalOpen(false)}
         />
       )}
     </div>

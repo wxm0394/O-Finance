@@ -1,6 +1,7 @@
 import { useState, useMemo, useEffect } from 'react';
 import { CurrencyCode, JournalEntry, TransactionRecord } from '../../../types';
 import { calculateCashFlowTotals } from '../../../utils/finance';
+import { matchesTimeFilter, parseTimeFilter } from '../../../utils/timeFilter';
 
 export const TRANSACTIONS_PAGE_SIZE = 12;
 
@@ -10,6 +11,7 @@ export function useTransactionsFilter(
   baseCurrency: CurrencyCode
 ) {
   const [searchQuery, setSearchQuery] = useState('');
+  const [timeFilter, setTimeFilter] = useState('');
   const [accountFilter, setAccountFilter] = useState('ALL');
   const [currencyFilter, setCurrencyFilter] = useState('ALL');
   const [typeFilter, setTypeFilter] = useState('ALL');
@@ -28,8 +30,11 @@ export function useTransactionsFilter(
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
+  const parsedTimeFilter = useMemo(() => parseTimeFilter(timeFilter), [timeFilter]);
+
   const resetFilters = () => {
     setSearchQuery('');
+    setTimeFilter('');
     setAccountFilter('ALL');
     setCurrencyFilter('ALL');
     setTypeFilter('ALL');
@@ -50,6 +55,7 @@ export function useTransactionsFilter(
   const filteredTransactions = useMemo(() => {
     return transactions
       .filter((tx) => {
+        if (!matchesTimeFilter(tx.date, parsedTimeFilter)) return false;
         if (accountFilter !== 'ALL' && tx.accountId !== accountFilter) return false;
         if (currencyFilter !== 'ALL' && tx.currency !== currencyFilter) return false;
         if (typeFilter !== 'ALL' && tx.type !== typeFilter) return false;
@@ -73,6 +79,7 @@ export function useTransactionsFilter(
       });
   }, [
     transactions,
+    parsedTimeFilter,
     accountFilter,
     currencyFilter,
     typeFilter,
@@ -102,6 +109,11 @@ export function useTransactionsFilter(
     searchQuery,
     setSearchQuery: (v: string) => {
       setSearchQuery(v);
+      setCurrentPage(1);
+    },
+    timeFilter,
+    setTimeFilter: (v: string) => {
+      setTimeFilter(v);
       setCurrentPage(1);
     },
     accountFilter,

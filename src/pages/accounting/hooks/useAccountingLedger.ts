@@ -1,6 +1,12 @@
 import { useState, useEffect, useMemo, useCallback } from 'react';
 import { CurrencyCode, JournalEntry } from '../../../types';
 import { calculateTrialBalance } from '../../../utils/finance';
+import {
+  JournalGroupInterval,
+  groupJournalEntriesByInterval,
+  matchesTimeFilter,
+  parseTimeFilter,
+} from '../../../utils/timeFilter';
 import { LedgerService } from '../../../services';
 import { AccountingView, CsvImportResult, CurrencyFilter } from '../types';
 
@@ -20,6 +26,8 @@ export function useAccountingLedger({
   const [favaModalOpen, setFavaModalOpen] = useState(false);
   const [selectedCurrencyFilter, setSelectedCurrencyFilter] = useState<CurrencyFilter>('ALL');
   const [includeDraftsInTrialBalance, setIncludeDraftsInTrialBalance] = useState(false);
+  const [timeFilter, setTimeFilter] = useState('');
+  const [journalGroupInterval, setJournalGroupInterval] = useState<JournalGroupInterval>('none');
   const [csvImportResult, setCsvImportResult] = useState<CsvImportResult | null>(null);
   const [isImportingCsv, setIsImportingCsv] = useState(false);
 
@@ -79,6 +87,18 @@ export function useAccountingLedger({
     }
   }, [showToast]);
 
+  const parsedTimeFilter = useMemo(() => parseTimeFilter(timeFilter), [timeFilter]);
+
+  const filteredJournalEntries = useMemo(
+    () => journalEntries.filter((je) => matchesTimeFilter(je.date, parsedTimeFilter)),
+    [journalEntries, parsedTimeFilter]
+  );
+
+  const groupedJournalEntries = useMemo(
+    () => groupJournalEntriesByInterval(filteredJournalEntries, journalGroupInterval),
+    [filteredJournalEntries, journalGroupInterval]
+  );
+
   const pendingDrafts = useMemo(
     () => journalEntries.filter((j) => j.status === 'Pending Approval'),
     [journalEntries]
@@ -124,6 +144,12 @@ export function useAccountingLedger({
     setSelectedCurrencyFilter,
     includeDraftsInTrialBalance,
     setIncludeDraftsInTrialBalance,
+    timeFilter,
+    setTimeFilter,
+    journalGroupInterval,
+    setJournalGroupInterval,
+    filteredJournalEntries,
+    groupedJournalEntries,
     csvImportResult,
     setCsvImportResult,
     isImportingCsv,

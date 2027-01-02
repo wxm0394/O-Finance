@@ -1,6 +1,6 @@
 import React from 'react';
 import { Search, RotateCcw } from 'lucide-react';
-import { TransactionType } from '../../../types';
+import { FinancialAccount, TransactionType } from '../../../types';
 import { useI18n } from '../../../i18n';
 import { TimeFilterInput } from '../../../components/TimeFilterInput';
 
@@ -20,6 +20,7 @@ const TX_TYPES: TransactionType[] = [
 ];
 
 interface TransactionsFilterBarProps {
+  accounts: FinancialAccount[];
   searchQuery: string;
   onSearchChange: (value: string) => void;
   timeFilter: string;
@@ -38,6 +39,7 @@ interface TransactionsFilterBarProps {
 }
 
 export const TransactionsFilterBar: React.FC<TransactionsFilterBarProps> = ({
+  accounts,
   searchQuery,
   onSearchChange,
   timeFilter,
@@ -87,13 +89,11 @@ export const TransactionsFilterBar: React.FC<TransactionsFilterBarProps> = ({
           <option value="ALL">
             {t.transactions.filterAccount} {t.transactions.filterAll}
           </option>
-          <option value="acc-ibkr">{l('Interactive Brokers')}</option>
-          <option value="acc-schwab">{l('Charles Schwab')}</option>
-          <option value="acc-firstrade">{l('Firstrade')}</option>
-          <option value="acc-us-bank">{l('US Bank Checking')}</option>
-          <option value="acc-uk-bank">{l('UK Bank (Simulated)')}</option>
-          <option value="acc-eu-bank">{l('European Bank Depot')}</option>
-          <option value="acc-cny-bank">{l('Bank of China (Hong Kong)')}</option>
+          {accounts.map((acc) => (
+            <option key={acc.id} value={acc.id}>
+              {l(acc.accountName || acc.institution)} ({acc.currency})
+            </option>
+          ))}
         </select>
 
         <select

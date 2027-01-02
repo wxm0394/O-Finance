@@ -4,16 +4,11 @@ import { JournalEntry } from '../../../types';
 import { formatCurrency } from '../../../utils/finance';
 import { JournalEntryGroup, JournalGroupInterval } from '../../../utils/timeFilter';
 import { TimeFilterInput } from '../../../components/TimeFilterInput';
-import { ACCOUNT_TREE } from '../constants';
-
-const INTERVAL_OPTIONS: { id: JournalGroupInterval; label: string }[] = [
-  { id: 'none', label: 'Flat' },
-  { id: 'month', label: 'Month' },
-  { id: 'quarter', label: 'Quarter' },
-  { id: 'year', label: 'Year' },
-];
+import { useI18n } from '../../../i18n';
+import { AccountTreeGroup } from '../types';
 
 interface LedgerHierarchyViewProps {
+  accountTree: AccountTreeGroup[];
   journalEntries: JournalEntry[];
   groupedEntries: JournalEntryGroup[];
   timeFilter: string;
@@ -26,6 +21,7 @@ interface LedgerHierarchyViewProps {
 }
 
 export const LedgerHierarchyView: React.FC<LedgerHierarchyViewProps> = ({
+  accountTree,
   journalEntries,
   groupedEntries,
   timeFilter,
@@ -36,9 +32,17 @@ export const LedgerHierarchyView: React.FC<LedgerHierarchyViewProps> = ({
   onToggleExpand,
   onRunBeanCheck,
 }) => {
+  const { t } = useI18n();
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
 
   const isGrouped = groupInterval !== 'none';
+
+  const intervalOptions: { id: JournalGroupInterval; label: string }[] = [
+    { id: 'none', label: t.accounting.groupFlat },
+    { id: 'month', label: t.accounting.groupMonth },
+    { id: 'quarter', label: t.accounting.groupQuarter },
+    { id: 'year', label: t.accounting.groupYear },
+  ];
 
   const toggleGroupCollapse = (groupKey: string) => {
     setCollapsedGroups((prev) => ({
@@ -127,41 +131,51 @@ export const LedgerHierarchyView: React.FC<LedgerHierarchyViewProps> = ({
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-      {/* Account Hierarchy Tree */}
+      {/* Dynamic Account Hierarchy Tree */}
       <div className="lg:col-span-4 p-4 rounded bg-white dark:bg-[#0F1420] border border-slate-200 dark:border-slate-800 space-y-3">
         <div className="flex items-center justify-between">
           <h2 className="text-sm font-semibold text-slate-900 dark:text-white flex items-center gap-1.5">
             <BookOpen className="w-4 h-4 text-blue-500" />
-            <span>Beancount Chart of Accounts</span>
+            <span>{t.accounting.chartOfAccounts}</span>
           </h2>
-          <span className="text-[11px] font-mono text-slate-400">5 Root Classes</span>
+          <span className="text-[11px] font-mono text-slate-400">
+            {accountTree.length} {t.accounting.rootClasses}
+          </span>
         </div>
 
         <div className="space-y-3 text-xs font-mono">
-          {ACCOUNT_TREE.map((group) => (
-            <div
-              key={group.root}
-              className="p-2.5 rounded bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800"
-            >
-              <div className="flex items-center justify-between font-bold text-slate-900 dark:text-white pb-1.5 border-b border-slate-200 dark:border-slate-800">
-                <span>{group.root}</span>
-                <span>{group.balanceUSD}</span>
-              </div>
-              <div className="mt-1.5 space-y-1 pl-2">
-                {group.children.map((child) => (
-                  <div
-                    key={child.name}
-                    className="flex items-center justify-between text-[11px] text-slate-600 dark:text-slate-400"
-                  >
-                    <span className="truncate pr-2">{child.name}</span>
-                    <span className="text-slate-800 dark:text-slate-200 shrink-0 tabular-nums">
-                      {child.balance}
-                    </span>
-                  </div>
-                ))}
-              </div>
+          {accountTree.length === 0 ? (
+            <div className="p-4 text-center text-slate-500 dark:text-slate-400 rounded bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800">
+              {t.accounting.emptyAccounts}
             </div>
-          ))}
+          ) : (
+            accountTree.map((group) => (
+              <div
+                key={group.root}
+                className="p-2.5 rounded bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800"
+              >
+                <div className="flex items-center justify-between font-bold text-slate-900 dark:text-white pb-1.5 border-b border-slate-200 dark:border-slate-800">
+                  <span>{group.root}</span>
+                  <span className="tabular-nums">{group.balanceFormatted}</span>
+                </div>
+                <div className="mt-1.5 space-y-1 pl-2">
+                  {group.children.map((child) => (
+                    <div
+                      key={child.name}
+                      className="flex items-center justify-between text-[11px] text-slate-600 dark:text-slate-400"
+                    >
+                      <span className="truncate pr-2" title={child.name}>
+                        {child.name}
+                      </span>
+                      <span className="text-slate-800 dark:text-slate-200 shrink-0 tabular-nums">
+                        {child.balance}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ))
+          )}
         </div>
       </div>
 
@@ -170,10 +184,10 @@ export const LedgerHierarchyView: React.FC<LedgerHierarchyViewProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
-              Beancount Journal Entries ({journalEntries.length})
+              {t.accounting.journalEntries} ({journalEntries.length})
             </h2>
             <p className="text-[11px] text-slate-500 dark:text-slate-400">
-              Every entry enforces strict double-entry conservation: Debits + Credits = 0
+              {t.accounting.conservationHint}
             </p>
           </div>
           <button
@@ -181,7 +195,7 @@ export const LedgerHierarchyView: React.FC<LedgerHierarchyViewProps> = ({
             onClick={onRunBeanCheck}
             className="px-2.5 py-1 rounded bg-slate-100 dark:bg-slate-800 text-xs font-mono text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700"
           >
-            Run bean-check (Sim)
+            {t.accounting.runBeanCheck}
           </button>
         </div>
 
@@ -191,16 +205,16 @@ export const LedgerHierarchyView: React.FC<LedgerHierarchyViewProps> = ({
             value={timeFilter}
             onChange={onTimeFilterChange}
             className="w-full sm:w-72"
-            ariaLabel="Filter journal entries by time period"
+            ariaLabel={t.accounting.journalEntries}
           />
 
           <div className="flex flex-wrap items-center gap-2 text-xs font-mono">
             <span className="text-[11px] text-slate-500 flex items-center gap-1">
               <Layers className="w-3.5 h-3.5" />
-              Group:
+              {t.accounting.groupBy}
             </span>
             <div className="inline-flex rounded border border-slate-200 dark:border-slate-800 overflow-hidden">
-              {INTERVAL_OPTIONS.map((opt) => (
+              {intervalOptions.map((opt) => (
                 <button
                   key={opt.id}
                   type="button"
@@ -223,14 +237,14 @@ export const LedgerHierarchyView: React.FC<LedgerHierarchyViewProps> = ({
                   onClick={() => setAllGroupsCollapsed(false)}
                   className="px-2 py-1 rounded bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-[11px] text-slate-600 dark:text-slate-300"
                 >
-                  Expand All
+                  {t.accounting.expandAll}
                 </button>
                 <button
                   type="button"
                   onClick={() => setAllGroupsCollapsed(true)}
                   className="px-2 py-1 rounded bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-[11px] text-slate-600 dark:text-slate-300"
                 >
-                  Collapse All
+                  {t.accounting.collapseAll}
                 </button>
               </div>
             )}
@@ -241,26 +255,26 @@ export const LedgerHierarchyView: React.FC<LedgerHierarchyViewProps> = ({
           <table className="w-full text-left border-collapse text-xs">
             <thead>
               <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] text-slate-500 dark:text-slate-400">
-                <th className="py-2 pr-2 font-medium">Entry ID</th>
-                <th className="py-2 px-2 font-medium">Date</th>
-                <th className="py-2 px-2 font-medium">Payee & Narration</th>
-                <th className="py-2 px-2 font-medium">Primary Account</th>
-                <th className="py-2 px-2 font-medium text-right">Debit / Credit</th>
-                <th className="py-2 pl-2 font-medium text-right">Status</th>
+                <th className="py-2 pr-2 font-medium">{t.accounting.colEntryId}</th>
+                <th className="py-2 px-2 font-medium">{t.accounting.colDate}</th>
+                <th className="py-2 px-2 font-medium">{t.accounting.colPayeeNarration}</th>
+                <th className="py-2 px-2 font-medium">{t.accounting.colPrimaryAccount}</th>
+                <th className="py-2 px-2 font-medium text-right">{t.accounting.colDebitCredit}</th>
+                <th className="py-2 pl-2 font-medium text-right">{t.accounting.colStatus}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
               {journalEntries.length === 0 ? (
                 <tr>
                   <td colSpan={6} className="py-8 text-center text-slate-500 dark:text-slate-400 font-mono">
-                    <div>No journal entries match the active time filter.</div>
+                    <div>{t.accounting.emptyFiltered}</div>
                     {timeFilter && (
                       <button
                         type="button"
                         onClick={() => onTimeFilterChange('')}
                         className="mt-2 px-2.5 py-1 rounded bg-blue-600 hover:bg-blue-500 text-white text-[11px]"
                       >
-                        Clear Time Filter
+                        {t.accounting.clearTimeFilter}
                       </button>
                     )}
                   </td>
@@ -286,7 +300,10 @@ export const LedgerHierarchyView: React.FC<LedgerHierarchyViewProps> = ({
                               )}
                               <span>{group.label}</span>
                               <span className="px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-700 text-[10px] font-normal text-slate-600 dark:text-slate-300">
-                                {group.entryCount} {group.entryCount === 1 ? 'entry' : 'entries'}
+                                {group.entryCount}{' '}
+                                {group.entryCount === 1
+                                  ? t.accounting.entrySingular
+                                  : t.accounting.entryPlural}
                               </span>
                             </div>
                             <div className="flex flex-wrap items-center gap-2 text-slate-600 dark:text-slate-300 tabular-nums">
@@ -295,7 +312,8 @@ export const LedgerHierarchyView: React.FC<LedgerHierarchyViewProps> = ({
                                   key={ct.currency}
                                   className="px-1.5 py-0.5 rounded bg-white/80 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-700"
                                 >
-                                  Vol: {formatCurrency(ct.debitTotal, ct.currency)} {ct.currency}
+                                  {t.accounting.volumePrefix} {formatCurrency(ct.debitTotal, ct.currency)}{' '}
+                                  {ct.currency}
                                 </span>
                               ))}
                             </div>

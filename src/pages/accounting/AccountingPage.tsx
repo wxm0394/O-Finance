@@ -27,9 +27,9 @@ export const AccountingPage: React.FC = () => {
   const ledger = useAccountingLedger({ journalEntries, baseCurrency, showToast });
 
   const viewTabs: { id: AccountingView; label: string; icon: typeof BookOpen }[] = [
-    { id: 'ledger', label: '1. Account Hierarchy & Journal Entries', icon: BookOpen },
-    { id: 'statements', label: '2. Trial Balance, Balance Sheet & Income Statement', icon: FileSpreadsheet },
-    { id: 'reconciliation', label: `3. Reconciliation Status & Drafts (${ledger.pendingDrafts.length} Pending)`, icon: Scale },
+    { id: 'ledger', label: `1. ${t.accounting.tabLedger}`, icon: BookOpen },
+    { id: 'statements', label: `2. ${t.accounting.tabStatements}`, icon: FileSpreadsheet },
+    { id: 'reconciliation', label: `3. ${t.accounting.tabReconciliation} (${ledger.pendingDrafts.length})`, icon: Scale },
   ];
 
   return (
@@ -49,9 +49,7 @@ export const AccountingPage: React.FC = () => {
         <div className="flex flex-wrap items-center gap-3">
           <div className="px-3 py-1.5 rounded bg-white dark:bg-[#0F1420] border border-slate-200 dark:border-slate-800 text-xs font-mono flex items-center gap-2">
             <Terminal className="w-3.5 h-3.5 text-slate-400" />
-            <span className="text-slate-500">Ledger:</span>
             <span className="text-slate-800 dark:text-slate-200">{settings.beancountFilePath}</span>
-            <span className="text-amber-600 dark:text-amber-400">(Placeholder Integration)</span>
           </div>
 
           <button
@@ -61,7 +59,7 @@ export const AccountingPage: React.FC = () => {
             className="px-3 py-1.5 rounded bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-medium flex items-center gap-1.5"
           >
             <Upload className="w-3.5 h-3.5" />
-            <span>{ledger.isImportingCsv ? 'Importing...' : 'Batch Import CSV Statement'}</span>
+            <span>{ledger.isImportingCsv ? t.accounting.importingCsv : t.accounting.batchImportCsv}</span>
           </button>
 
           <button
@@ -69,7 +67,7 @@ export const AccountingPage: React.FC = () => {
             onClick={() => ledger.setFavaModalOpen(true)}
             className="px-3 py-1.5 rounded bg-blue-600 hover:bg-blue-500 text-white text-xs font-medium flex items-center gap-1.5"
           >
-            <span>Open Fava ({settings.favaUrl})</span>
+            <span>{t.accounting.openFava}</span>
             <ExternalLink className="w-3.5 h-3.5" />
           </button>
         </div>
@@ -130,6 +128,7 @@ export const AccountingPage: React.FC = () => {
 
       {ledger.activeView === 'ledger' && (
         <LedgerHierarchyView
+          accountTree={ledger.accountTree}
           journalEntries={ledger.filteredJournalEntries}
           groupedEntries={ledger.groupedJournalEntries}
           timeFilter={ledger.timeFilter}

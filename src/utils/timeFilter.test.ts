@@ -8,6 +8,7 @@ import {
   groupJournalEntriesByInterval,
 } from './timeFilter';
 import { JournalEntry } from '../types';
+import { buildAccountHierarchyTree } from './accountTree';
 
 test('parseTimeFilter parses single periods (year, quarter, month, day) with leap-year accuracy', () => {
   const y = parseTimeFilter('2026');
@@ -215,4 +216,29 @@ test('groupJournalEntriesByInterval groups entries by month, quarter, and year w
   const flat = groupJournalEntriesByInterval(entries, 'none');
   assert.equal(flat.length, 1);
   assert.equal(flat[0].entryCount, 4);
+});
+
+test('buildAccountHierarchyTree aggregates live trial balance rows by Beancount root class', () => {
+  const tree = buildAccountHierarchyTree(
+    [
+      { account: 'Expenses:Rent', currency: 'USD', debit: 2000, credit: 0, net: 2000, postingsCount: 1 },
+      { account: 'Assets:Banks:EUR', currency: 'EUR', debit: 1000, credit: 0, net: 1000, postingsCount: 1 },
+      { account: 'Assets:Banks:US', currency: 'USD', debit: 5000, credit: 0, net: 5000, postingsCount: 1 },
+      { account: 'Income:Salary', currency: 'USD', debit: 0, credit: 7000, net: -7000, postingsCount: 1 },
+    ],
+    'USD'
+  );
+
+  assert.deepEqual(
+    tree.map((g) => g.root),
+    ['Assets', 'Income', 'Expenses']
+  );
+  // Assets: 5000 USD + 1000 EUR (1092 USD) = $6,092.00
+  assert.equal(tree[0].balanceFormatted, '$6,092.00');
+  assert.equal(tree[0].children.length, 2);
+  assert.equal(tree[0].children[0].name, 'Assets:Banks:EUR');
+  assert.equal(tree[0].children[0].balance, '€1,000.00 ($1,092.00)');
+  assert.equal(tree[1].balanceFormatted, '-$7,000.00');
+  assert.equal(tree[2].balanceFormatted, '$2,000.00');
+  assert.deepEqual(buildAccountHierarchyTree([], 'USD'), []);
 });

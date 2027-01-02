@@ -1,6 +1,7 @@
 import { useState, useEffect, useMemo, useCallback } from 'react';
 import { CurrencyCode, JournalEntry } from '../../../types';
 import { calculateTrialBalance } from '../../../utils/finance';
+import { buildAccountHierarchyTree } from '../../../utils/accountTree';
 import {
   JournalGroupInterval,
   groupJournalEntriesByInterval,
@@ -111,6 +112,11 @@ export function useAccountingLedger({
     });
   }, [journalEntries, includeDraftsInTrialBalance, baseCurrency]);
 
+  const accountTree = useMemo(
+    () => buildAccountHierarchyTree(trialBalanceResult.accounts, baseCurrency),
+    [trialBalanceResult.accounts, baseCurrency]
+  );
+
   const filteredAccountRows = useMemo(() => {
     if (selectedCurrencyFilter === 'ALL') {
       return trialBalanceResult.accounts;
@@ -150,6 +156,7 @@ export function useAccountingLedger({
     setJournalGroupInterval,
     filteredJournalEntries,
     groupedJournalEntries,
+    accountTree,
     csvImportResult,
     setCsvImportResult,
     isImportingCsv,

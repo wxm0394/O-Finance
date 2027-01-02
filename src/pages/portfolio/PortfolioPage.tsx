@@ -68,6 +68,7 @@ export const PortfolioPage: React.FC = () => {
       />
 
       <HoldingsTableSection
+        accounts={accounts}
         filteredHoldings={analytics.filteredHoldings}
         accountFilter={analytics.accountFilter}
         onAccountFilterChange={analytics.setAccountFilter}

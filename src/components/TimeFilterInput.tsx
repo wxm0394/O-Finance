@@ -1,6 +1,7 @@
 import React from 'react';
 import { Calendar, ChevronLeft, ChevronRight, X } from 'lucide-react';
 import { parseTimeFilter, stepTimeFilter } from '../utils/timeFilter';
+import { useI18n } from '../i18n';
 
 interface TimeFilterInputProps {
   value: string;
@@ -13,10 +14,11 @@ interface TimeFilterInputProps {
 export const TimeFilterInput: React.FC<TimeFilterInputProps> = ({
   value,
   onChange,
-  placeholder = 'Time: 2026-10, 2026-Q4, 2026-01 - 2026-10',
+  placeholder,
   className = '',
   ariaLabel = 'Filter by time period',
 }) => {
+  const { t } = useI18n();
   const parsed = parseTimeFilter(value);
   const canStep = parsed.status === 'valid' && parsed.isSinglePeriod;
   const isInvalid = parsed.status === 'invalid';
@@ -35,8 +37,8 @@ export const TimeFilterInput: React.FC<TimeFilterInputProps> = ({
           type="button"
           onClick={() => handleStep(-1)}
           disabled={!canStep}
-          aria-label="Previous period"
-          title={canStep ? 'Previous period' : 'Enter a single period (e.g. 2026-10 or 2026-Q4) to step'}
+          aria-label={t.timeFilter.prevPeriod}
+          title={canStep ? t.timeFilter.prevPeriod : t.timeFilter.stepHint}
           className="p-1.5 rounded bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-40 disabled:cursor-not-allowed text-slate-600 dark:text-slate-300 shrink-0"
         >
           <ChevronLeft className="w-3.5 h-3.5" />
@@ -58,13 +60,13 @@ export const TimeFilterInput: React.FC<TimeFilterInputProps> = ({
             onChange={(e) => onChange(e.target.value)}
             aria-label={ariaLabel}
             aria-invalid={isInvalid}
-            placeholder={placeholder}
+            placeholder={placeholder ?? t.timeFilter.placeholder}
             title={
               parsed.status === 'valid'
-                ? `Active range: ${parsed.start ?? '…'} to ${parsed.end ?? '…'}`
+                ? `${t.timeFilter.activeRange}: ${parsed.start ?? '…'} ~ ${parsed.end ?? '…'}`
                 : isInvalid
                 ? parsed.error
-                : 'Examples: 2026, 2026-Q4, 2026-10, 2026-10-28, 2026-01 - 2026-10'
+                : t.timeFilter.examplesHint
             }
             className={`w-full pl-8 pr-7 py-1.5 rounded bg-slate-50 dark:bg-slate-900 border font-mono text-xs text-slate-900 dark:text-white focus:outline-none transition-colors ${
               isInvalid
@@ -78,8 +80,8 @@ export const TimeFilterInput: React.FC<TimeFilterInputProps> = ({
             <button
               type="button"
               onClick={() => onChange('')}
-              aria-label="Clear time filter"
-              title="Clear time filter"
+              aria-label={t.timeFilter.clear}
+              title={t.timeFilter.clear}
               className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
             >
               <X className="w-3 h-3" />
@@ -91,8 +93,8 @@ export const TimeFilterInput: React.FC<TimeFilterInputProps> = ({
           type="button"
           onClick={() => handleStep(1)}
           disabled={!canStep}
-          aria-label="Next period"
-          title={canStep ? 'Next period' : 'Enter a single period (e.g. 2026-10 or 2026-Q4) to step'}
+          aria-label={t.timeFilter.nextPeriod}
+          title={canStep ? t.timeFilter.nextPeriod : t.timeFilter.stepHint}
           className="p-1.5 rounded bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-40 disabled:cursor-not-allowed text-slate-600 dark:text-slate-300 shrink-0"
         >
           <ChevronRight className="w-3.5 h-3.5" />

@@ -8,16 +8,7 @@ export interface CsvImportResult {
   queuedCount: number;
 }
 
-export interface AccountTreeChild {
-  name: string;
-  balance: string;
-}
-
-export interface AccountTreeGroup {
-  root: string;
-  balanceUSD: string;
-  children: AccountTreeChild[];
-}
+export type { AccountTreeChild, AccountTreeGroup } from '../../utils/accountTree';
 
 export interface PipelineStep {
   step: string;

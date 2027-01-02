@@ -14,7 +14,7 @@ import { TransactionDetailModal } from './components/TransactionDetailModal';
 export const TransactionsPage: React.FC = () => {
   const { t } = useI18n();
   const { baseCurrency } = usePreferences();
-  const { transactions, journalEntries } = useLedgerData();
+  const { accounts, transactions, journalEntries } = useLedgerData();
   const navigate = useNavigate();
 
   const filter = useTransactionsFilter(transactions, journalEntries, baseCurrency);
@@ -70,6 +70,7 @@ export const TransactionsPage: React.FC = () => {
       </div>
 
       <TransactionsFilterBar
+        accounts={accounts}
         searchQuery={filter.searchQuery}
         onSearchChange={filter.setSearchQuery}
         timeFilter={filter.timeFilter}

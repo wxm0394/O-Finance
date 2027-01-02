@@ -1,11 +1,12 @@
 import React from 'react';
 import { ArrowUpDown, Eye } from 'lucide-react';
-import { PortfolioHolding } from '../../../types';
+import { FinancialAccount, PortfolioHolding } from '../../../types';
 import { formatCurrency, formatPercent } from '../../../utils/finance';
 import { useI18n } from '../../../i18n';
 import { ASSET_CLASSES, PortfolioSortField } from '../types';
 
 interface HoldingsTableSectionProps {
+  accounts: FinancialAccount[];
   filteredHoldings: PortfolioHolding[];
   accountFilter: string;
   onAccountFilterChange: (val: string) => void;
@@ -19,6 +20,7 @@ interface HoldingsTableSectionProps {
 }
 
 export const HoldingsTableSection: React.FC<HoldingsTableSectionProps> = ({
+  accounts,
   filteredHoldings,
   accountFilter,
   onAccountFilterChange,
@@ -43,10 +45,11 @@ export const HoldingsTableSection: React.FC<HoldingsTableSectionProps> = ({
             className="px-2.5 py-1.5 rounded bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
           >
             <option value="ALL">{t.portfolio.filterAccount} {t.common.all}</option>
-            <option value="acc-ibkr">{l('Interactive Brokers')}</option>
-            <option value="acc-schwab">{l('Charles Schwab')}</option>
-            <option value="acc-firstrade">{l('Firstrade')}</option>
-            <option value="acc-eu-bank">{l('European Bank Depot')}</option>
+            {accounts.map((acc) => (
+              <option key={acc.id} value={acc.id}>
+                {l(acc.accountName || acc.institution)} ({acc.currency})
+              </option>
+            ))}
           </select>
 
           <select

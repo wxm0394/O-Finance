@@ -207,6 +207,16 @@ async def stage_rebalance_orders(
     payload: StageRebalanceRequestDto,
     session: AsyncSession = Depends(get_db_session),
 ) -> StageRebalanceResponseDto:
+    perm = SecurityGuard.check_task_mode_permission(
+        task_mode="portfolio_analysis",
+        tool_name="stage_rebalance_orders",
+    )
+    if not perm.is_permitted:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=perm.reason,
+        )
+
     approval_ids: List[str] = []
     for trade in payload.trades:
         staged = await stage_brokerage_order_intent(

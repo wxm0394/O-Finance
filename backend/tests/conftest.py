@@ -14,13 +14,14 @@ os.environ["LOG_LEVEL"] = "WARNING"
 
 from app.main import app
 from app.core.config import settings
+import app.core.database as db_module
 
 
 @pytest.fixture(autouse=True)
 def reset_settings_env(monkeypatch):
     """
     Ensure each test runs with predictable test configuration.
-    Explicitly clears any live secrets during testing.
+    Explicitly clears any live secrets, cached DB singletons, and dependency overrides.
     """
     monkeypatch.setattr(settings, "app_env", "test")
     monkeypatch.setattr(settings, "gemini_api_key", None)
@@ -29,6 +30,12 @@ def reset_settings_env(monkeypatch):
     monkeypatch.setattr(settings, "api_auth_token", None)
     monkeypatch.setattr(settings, "snapshot_signing_secret", None)
     monkeypatch.setattr(settings, "csv_import_trust_client_confidence", False)
+    monkeypatch.setattr(db_module, "_async_engine", None)
+    monkeypatch.setattr(db_module, "_async_session_factory", None)
+    monkeypatch.setattr(db_module, "_async_engine_url", None)
+    app.dependency_overrides.clear()
+    yield
+    app.dependency_overrides.clear()
 
 
 @pytest_asyncio.fixture

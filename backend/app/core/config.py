@@ -25,6 +25,26 @@ LOCAL_VAULT_KEY_PATH = Path(__file__).parent.parent.parent / ".ofinance_vault.ke
 LOCAL_LLM_VAULT_PATH = Path(__file__).parent.parent.parent / ".ofinance_llm_vault.json"
 
 
+def _write_secret_file_atomic(file_path: Path, content: str) -> None:
+    """Create/overwrite a secret file atomically with 0600 permissions (no chmod race window)."""
+    file_path.parent.mkdir(parents=True, exist_ok=True)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+    fd = os.open(str(file_path), flags, 0o600)
+    try:
+        if hasattr(os, "fchmod"):
+            os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(content)
+    except Exception:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        raise
+
+
 def _get_or_create_vault_key(key_path: Path = LOCAL_VAULT_KEY_PATH) -> bytes:
     if key_path.exists():
         try:
@@ -35,15 +55,14 @@ def _get_or_create_vault_key(key_path: Path = LOCAL_VAULT_KEY_PATH) -> bytes:
             pass
     raw_secret = secrets.token_urlsafe(32)
     try:
-        with open(key_path, "w", encoding="utf-8") as f:
-            f.write(raw_secret)
-        os.chmod(key_path, 0o600)
+        _write_secret_file_atomic(key_path, raw_secret)
     except Exception:
         pass
     return hashlib.sha256(raw_secret.encode("utf-8")).digest()
 
 
 def _xor_ctr_stream(data: bytes, enc_key: bytes, nonce: bytes) -> bytes:
+    """Legacy v2 stream helper kept strictly for read-only migration of existing v2 vaults."""
     out = bytearray(len(data))
     counter = 0
     offset = 0
@@ -58,37 +77,51 @@ def _xor_ctr_stream(data: bytes, enc_key: bytes, nonce: bytes) -> bytes:
 
 
 def encrypt_vault_payload(payload: dict, key_path: Path = LOCAL_VAULT_KEY_PATH) -> dict:
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
     master_key = _get_or_create_vault_key(key_path)
-    enc_key = hashlib.sha256(b"enc:" + master_key).digest()
-    mac_key = hashlib.sha256(b"mac:" + master_key).digest()
-    nonce = secrets.token_bytes(16)
+    enc_key = hashlib.sha256(b"aesgcm:" + master_key).digest()
+    nonce = secrets.token_bytes(12)
     plaintext = json.dumps(payload, separators=(",", ":")).encode("utf-8")
-    ciphertext = _xor_ctr_stream(plaintext, enc_key, nonce)
-    tag = hmac.new(mac_key, nonce + ciphertext, hashlib.sha256).digest()
+    ciphertext = AESGCM(enc_key).encrypt(nonce, plaintext, b"ofinance-vault-v3")
     return {
-        "v": 2,
-        "alg": "SHA256-CTR-HMAC",
+        "v": 3,
+        "alg": "AES-256-GCM",
         "nonce": base64.b64encode(nonce).decode("ascii"),
         "ciphertext": base64.b64encode(ciphertext).decode("ascii"),
-        "mac": base64.b64encode(tag).decode("ascii"),
     }
 
 
 def decrypt_vault_payload(blob: dict, key_path: Path = LOCAL_VAULT_KEY_PATH) -> dict:
     if not isinstance(blob, dict):
-        return {}
-    if blob.get("v") != 2 or "ciphertext" not in blob:
-        # Legacy plaintext fallback compatibility
-        return blob
+        raise ValueError("Invalid vault payload: expected JSON object")
+    version = blob.get("v")
+    if version not in (2, 3) or "ciphertext" not in blob or "nonce" not in blob:
+        raise ValueError("Unsupported or unencrypted vault payload format")
     if not key_path.exists():
         return {}
     master_key = _get_or_create_vault_key(key_path)
+
+    if version == 3:
+        from cryptography.exceptions import InvalidTag
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+        enc_key = hashlib.sha256(b"aesgcm:" + master_key).digest()
+        try:
+            nonce = base64.b64decode(blob["nonce"])
+            ciphertext = base64.b64decode(blob["ciphertext"])
+            plaintext = AESGCM(enc_key).decrypt(nonce, ciphertext, b"ofinance-vault-v3")
+        except (InvalidTag, ValueError) as exc:
+            raise ValueError("Vault integrity verification failed") from exc
+        return json.loads(plaintext.decode("utf-8"))
+
+    # Legacy v2 (SHA256-CTR-HMAC) read-only decryption for backwards compatibility
     enc_key = hashlib.sha256(b"enc:" + master_key).digest()
     mac_key = hashlib.sha256(b"mac:" + master_key).digest()
     nonce = base64.b64decode(blob["nonce"])
     ciphertext = base64.b64decode(blob["ciphertext"])
     expected_mac = hmac.new(mac_key, nonce + ciphertext, hashlib.sha256).digest()
-    provided_mac = base64.b64decode(blob["mac"])
+    provided_mac = base64.b64decode(blob.get("mac", ""))
     if not hmac.compare_digest(expected_mac, provided_mac):
         raise ValueError("Vault integrity MAC verification failed")
     plaintext = _xor_ctr_stream(ciphertext, enc_key, nonce)
@@ -309,9 +342,7 @@ class Settings(BaseSettings):
             token = secrets.token_urlsafe(32)
             self._ephemeral_api_token = token
             try:
-                with open(LOCAL_API_TOKEN_PATH, "w", encoding="utf-8") as f:
-                    f.write(token)
-                os.chmod(LOCAL_API_TOKEN_PATH, 0o600)
+                _write_secret_file_atomic(LOCAL_API_TOKEN_PATH, token)
             except Exception:
                 pass
         return self._ephemeral_api_token
@@ -360,9 +391,7 @@ class Settings(BaseSettings):
         
         try:
             encrypted_blob = encrypt_vault_payload(vault_data)
-            with open(LOCAL_LLM_VAULT_PATH, "w", encoding="utf-8") as f:
-                json.dump(encrypted_blob, f)
-            os.chmod(LOCAL_LLM_VAULT_PATH, 0o600)
+            _write_secret_file_atomic(LOCAL_LLM_VAULT_PATH, json.dumps(encrypted_blob))
         except Exception:
             pass  # Silent fail for vault persistence
 

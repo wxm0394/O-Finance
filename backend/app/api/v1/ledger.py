@@ -4,6 +4,7 @@ Provides Beancount ledger status and atomic posting of approved journal entries.
 """
 
 import asyncio
+import logging
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -26,6 +27,7 @@ from app.schemas.ledger import (
 )
 
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/ledger", tags=["Ledger"])
 
 
@@ -134,11 +136,18 @@ async def post_approved_journal_entry(
             verification_hash=audit_entry.verification_hash,
             formatted_entry=formatted_entry,
         )
-    except Exception as e:
+    except ValueError as e:
         await session.rollback()
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Failed to post approved journal entry: {str(e)}",
+            detail=f"Failed to post approved journal entry: {e}",
+        ) from e
+    except Exception as e:
+        await session.rollback()
+        logger.exception("Unexpected error posting approved journal entry")
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Failed to post approved journal entry due to an internal error.",
         ) from e
 
 
@@ -247,11 +256,18 @@ async def import_csv_statement(
                     "approval_task_id": approval_task.id,
                 })
 
-        except Exception as e:
+        except ValueError as e:
             details.append({
                 "row_index": idx,
                 "status": "failed",
                 "error": str(e),
+            })
+        except Exception as e:
+            logger.warning("CSV import row %s failed unexpectedly: %s", idx, e)
+            details.append({
+                "row_index": idx,
+                "status": "failed",
+                "error": "Row could not be processed.",
             })
 
     await session.commit()

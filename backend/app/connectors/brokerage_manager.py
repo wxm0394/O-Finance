@@ -13,7 +13,10 @@ import hashlib
 import json
 import logging
 import os
+import secrets
 import subprocess
+import time
+from urllib.parse import urlencode
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -83,6 +86,7 @@ class BrokerageGatewaySupervisor:
         self.gateway_url = f"https://127.0.0.1:{port}"
         self.console_logs: collections.deque = collections.deque(maxlen=200)
         self.process: Optional[subprocess.Popen] = None
+        self._pending_oauth_states: Dict[str, float] = {}
         self.simulator: Optional[LocalGatewaySimulator] = LocalGatewaySimulator(self)
         self.is_simulated = True
         self.status = "STOPPED"
@@ -226,19 +230,40 @@ class BrokerageGatewaySupervisor:
 
         return self.get_status()
 
+    def _prune_expired_oauth_states(self, ttl_seconds: float = 600.0) -> None:
+        now = time.time()
+        expired = [k for k, ts in self._pending_oauth_states.items() if now - ts > ttl_seconds]
+        for k in expired:
+            self._pending_oauth_states.pop(k, None)
+
     def get_schwab_auth_url(self) -> str:
         app_key = self.schwab_config.get("app_key") or "DEMO_SCHWAB_APP_KEY"
         cb_url = (
             self.schwab_config.get("callback_url")
             or "http://127.0.0.1:8000/api/v1/brokerage/schwab/callback"
         )
-        url = f"https://auth.schwab.com/v1/oauth/authorize?response_type=code&client_id={app_key}&redirect_uri={cb_url}"
+        self._prune_expired_oauth_states()
+        state = secrets.token_urlsafe(24)
+        self._pending_oauth_states[state] = time.time()
+        query_str = urlencode(
+            {
+                "response_type": "code",
+                "client_id": app_key,
+                "redirect_uri": cb_url,
+                "state": state,
+            }
+        )
+        url = f"https://auth.schwab.com/v1/oauth/authorize?{query_str}"
         self.log(
             f"[Schwab Connector] Generated OAuth 2.0 authorization URL for App Key '{mask_credential(app_key)}'."
         )
         return url
 
-    def handle_schwab_oauth_callback(self, code: str) -> Dict[str, Any]:
+    def handle_schwab_oauth_callback(self, code: str, state: Optional[str] = None) -> Dict[str, Any]:
+        self._prune_expired_oauth_states()
+        if not state or state not in self._pending_oauth_states:
+            raise ValueError("Invalid or expired OAuth state parameter.")
+        self._pending_oauth_states.pop(state, None)
         self.log(
             f"[Schwab Connector] Received OAuth 2.0 callback authorization code '{code[:6]}...'."
         )

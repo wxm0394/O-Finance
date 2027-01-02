@@ -78,7 +78,7 @@ Production-grade multi-container deployment with PostgreSQL database service:
 ```bash
 docker-compose up -d --build
 ```
-Exposes full-stack web workstation on `http://localhost:3000` and FastAPI API endpoints on `http://localhost:8000`.
+Exposes the unified full-stack web workstation and FastAPI API endpoints on `http://127.0.0.1:8000` (loopback-only by default).
 
 ---
 

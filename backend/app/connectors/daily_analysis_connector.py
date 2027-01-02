@@ -6,9 +6,12 @@ Provides graceful fallback with Multi-Strategy Consensus Strips, Sniper Action C
 and Beancount portfolio & ex-dividend context when port 8090 external service is inactive.
 """
 
+import logging
 from urllib.parse import urlparse
 from typing import Dict, Any, List, Optional
 import httpx
+
+logger = logging.getLogger(__name__)
 
 
 class SecurityViolationError(Exception):
@@ -322,19 +325,22 @@ async def ping_connector(
 
     target_url = f"{base_url.rstrip('/')}/health"
     try:
-        async with httpx.AsyncClient(timeout=timeout) as client:
+        async with httpx.AsyncClient(timeout=timeout, follow_redirects=False, trust_env=False) as client:
             resp = await client.get(target_url)
             if resp.status_code == 200:
+                content_type = resp.headers.get("content-type", "").split(";", 1)[0].strip().lower()
                 return {
                     "status": "connected",
                     "connector_id": "daily_analysis_connector",
                     "url": base_url,
                     "service_name": "Daily Stock Analysis Service (v3.36.0)",
                     "response_time_ms": resp.elapsed.total_seconds() * 1000.0 if hasattr(resp, "elapsed") else 5.0,
-                    "details": resp.json() if resp.headers.get("content-type") == "application/json" else resp.text,
+                    "details": resp.json() if content_type == "application/json" else resp.text,
+                    "is_fallback": False,
+                    "data_source": "live_connector",
                 }
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.warning("Daily analysis connector health probe failed for %s: %s", target_url, exc)
 
     return {
         "status": "not_connected",
@@ -343,6 +349,8 @@ async def ping_connector(
         "service_name": "Daily Stock Analysis Engine (v3.36.0 Embedded Sniper Mode)",
         "boundary_policy": "Read-Only Loopback Connector (127.0.0.1:8090)",
         "message": "Port 8090 external process inactive. Operating in embedded daily_stock_analysis v3.36.0 Sniper & Consensus mode.",
+        "is_fallback": True,
+        "data_source": "embedded_fallback",
     }
 
 
@@ -360,7 +368,7 @@ async def fetch_reports(
 
     target_url = f"{base_url.rstrip('/')}/api/v1/reports"
     try:
-        async with httpx.AsyncClient(timeout=timeout) as client:
+        async with httpx.AsyncClient(timeout=timeout, follow_redirects=False, trust_env=False) as client:
             resp = await client.get(target_url)
             if resp.status_code == 200:
                 data = resp.json()
@@ -371,9 +379,11 @@ async def fetch_reports(
                     "connector_id": "daily_analysis_connector",
                     "count": len(filtered),
                     "reports": filtered,
+                    "is_fallback": False,
+                    "data_source": "live_connector",
                 }
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.warning("Daily analysis report fetch failed for %s: %s", target_url, exc)
 
     filtered_fallback = filter_reports_by_query(STANDALONE_V336_REPORTS, query=query)
     return {
@@ -383,4 +393,6 @@ async def fetch_reports(
         "count": len(filtered_fallback),
         "reports": filtered_fallback,
         "message": "Loaded daily_stock_analysis v3.36.0 Multi-Strategy Consensus & Sniper Action Cards.",
+        "is_fallback": True,
+        "data_source": "embedded_fallback",
     }

@@ -144,10 +144,17 @@ async def get_schwab_auth_url():
 @router.get("/schwab/callback")
 async def schwab_oauth_callback(
     code: str = Query(..., description="OAuth 2.0 authorization code"),
+    state: Optional[str] = Query(default=None, description="OAuth 2.0 CSRF protection state token"),
     session: AsyncSession = Depends(get_db_session),
 ):
     """Handles Charles Schwab OAuth 2.0 callback code exchange."""
-    res = brokerage_manager.handle_schwab_oauth_callback(code)
+    try:
+        res = brokerage_manager.handle_schwab_oauth_callback(code, state=state)
+    except ValueError as e:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid or expired OAuth state parameter.",
+        ) from e
 
     await AuditService.append_entry(
         session=session,

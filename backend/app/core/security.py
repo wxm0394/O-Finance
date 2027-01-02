@@ -107,6 +107,7 @@ class SecurityGuard:
             "read_holdings",
             "fetch_horizon_briefing",
             "optimize_portfolio_allocation",
+            "stage_rebalance_orders",
             "compute_beancount_analytics",
         },
         "research": {
@@ -184,6 +185,7 @@ class SecurityGuard:
         "calculate_risk_metrics",
         "fetch_horizon_briefing",
         "optimize_portfolio_allocation",
+        "stage_rebalance_orders",
         "compute_beancount_analytics",
     }
 

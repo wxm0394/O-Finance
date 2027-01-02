@@ -37,16 +37,26 @@ def test_quant_symbol_validation_blocks_sql_injection():
 
 @pytest.mark.asyncio
 async def test_quant_backtest_endpoint_rejects_sql_injection_symbol(async_client: AsyncClient):
-    res = await async_client.post(
-        "/api/v1/quant/backtest",
-        json={
-            "strategy_id": "ma_crossover",
-            "symbols": ["AAPL' OR '1'='1"],
-            "start_date": "2026-01-01",
-            "end_date": "2026-02-01",
-        },
-    )
-    assert res.status_code == 422
+    from app.core.database import get_db_session
+    from app.main import app
+
+    async def _dummy_db():
+        yield AsyncMock()
+
+    app.dependency_overrides[get_db_session] = _dummy_db
+    try:
+        res = await async_client.post(
+            "/api/v1/quant/backtest",
+            json={
+                "strategy_id": "ma_crossover",
+                "symbols": ["AAPL' OR '1'='1"],
+                "start_date": "2026-01-01",
+                "end_date": "2026-02-01",
+            },
+        )
+        assert res.status_code == 422
+    finally:
+        app.dependency_overrides.pop(get_db_session, None)
 
 
 def test_fallback_bean_check_supports_spaces_and_multi_currency(tmp_path):
@@ -82,17 +92,22 @@ def test_llm_vault_encryption_and_tamper_detection(tmp_path):
         "llm_api_key": "AIzaSySuperSecretVaultKey123",
     }
     encrypted = encrypt_vault_payload(payload, key_path=key_path)
-    assert encrypted["v"] == 2
+    assert encrypted["v"] == 3
+    assert encrypted["alg"] == "AES-256-GCM"
     assert "AIzaSySuperSecretVaultKey123" not in json.dumps(encrypted)
 
     decrypted = decrypt_vault_payload(encrypted, key_path=key_path)
     assert decrypted["llm_api_key"] == "AIzaSySuperSecretVaultKey123"
 
-    # Tampering with ciphertext must fail MAC verification
+    # Tampering with ciphertext must fail authenticated decryption
     tampered = dict(encrypted)
     tampered["ciphertext"] = "AAAA" + tampered["ciphertext"][4:]
-    with pytest.raises(ValueError, match="MAC verification failed"):
+    with pytest.raises(ValueError, match="integrity verification failed"):
         decrypt_vault_payload(tampered, key_path=key_path)
+
+    # Plaintext fallback is no longer accepted
+    with pytest.raises(ValueError, match="Unsupported or unencrypted"):
+        decrypt_vault_payload({"llm_api_key": "plaintext-secret"}, key_path=key_path)
 
 
 def test_dotenv_sanitizer_blocks_newline_injection():

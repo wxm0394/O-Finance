@@ -294,30 +294,42 @@ function createWindow() {
   mainWindow.webContents.on('will-navigate', (event, url) => {
     if (!isLocalhostUrl(url)) {
       event.preventDefault();
-      shell.openExternal(url);
+      if (isSafeExternalUrl(url)) {
+        shell.openExternal(url);
+      }
     }
   });
 
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    if (!isLocalhostUrl(url)) {
+    if (!isLocalhostUrl(url) && isSafeExternalUrl(url)) {
       shell.openExternal(url);
     }
     return { action: 'deny' };
   });
 
-  // Zero-Terminal Supervisor: Allow self-signed certificates ONLY for loopback HTTPS on whitelisted
-  // gateway ports (default 5055 for IBKR Client Portal). Strictly deny all other ports and hosts.
-  app.on('certificate-error', (event, webContents, url, error, certificate, callback) => {
-    if (isAllowedSelfSignedCertUrl(url)) {
-      event.preventDefault();
-      callback(true);
-    } else {
-      callback(false);
-    }
-  });
-
   loadAppContent();
 }
+
+function isSafeExternalUrl(rawUrl) {
+  try {
+    const parsed = new URL(rawUrl);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+// Zero-Terminal Supervisor: Allow self-signed certificates ONLY for loopback HTTPS on whitelisted
+// gateway ports (default 5055 for IBKR Client Portal). Strictly deny all other ports and hosts.
+// Registered once at module top level to prevent duplicate listeners across multiple windows.
+app.on('certificate-error', (event, webContents, url, error, certificate, callback) => {
+  if (isAllowedSelfSignedCertUrl(url)) {
+    event.preventDefault();
+    callback(true);
+  } else {
+    callback(false);
+  }
+});
 
 async function loadAppContent() {
   const targetUrl = process.env.OFINANCE_DESKTOP_URL || 'http://127.0.0.1:8000/';

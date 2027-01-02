@@ -33,6 +33,7 @@ class Base(DeclarativeBase):
 # Global engine and sessionmaker references
 _async_engine: Optional[AsyncEngine] = None
 _async_session_factory: Optional[async_sessionmaker[AsyncSession]] = None
+_async_engine_url: Optional[str] = None
 
 
 def init_db_schema() -> None:
@@ -132,7 +133,7 @@ def get_engine() -> Optional[AsyncEngine]:
     Lazily initialize and return the async SQLAlchemy engine.
     Returns None if no effective database URL is configured.
     """
-    global _async_engine, _async_session_factory
+    global _async_engine, _async_session_factory, _async_engine_url
     
     effective_db = settings.effective_database_url
     
@@ -143,7 +144,7 @@ def get_engine() -> Optional[AsyncEngine]:
     if effective_db.startswith("postgresql://"):
         effective_db = effective_db.replace("postgresql://", "postgresql+psycopg://", 1)
     
-    if _async_engine is None:
+    if _async_engine is None or _async_engine_url != effective_db:
         try:
             if effective_db.startswith("sqlite+aiosqlite://"):
                 _async_engine = create_async_engine(
@@ -165,18 +166,21 @@ def get_engine() -> Optional[AsyncEngine]:
                 autoflush=False,
                 expire_on_commit=False,
             )
+            _async_engine_url = effective_db
             logger.info("Initialized async SQLAlchemy engine with driver: %s", effective_db.split("://")[0])
         except Exception as e:
             logger.error("Failed to construct async SQLAlchemy engine: %s", str(e))
             _async_engine = None
             _async_session_factory = None
+            _async_engine_url = None
     
     return _async_engine
 
 
 def get_session_factory() -> Optional[async_sessionmaker[AsyncSession]]:
     """Return the async session factory if engine is available."""
-    get_engine()
+    if get_engine() is None:
+        return None
     return _async_session_factory
 
 

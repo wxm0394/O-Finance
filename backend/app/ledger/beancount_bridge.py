@@ -305,6 +305,21 @@ class BeancountBridgeScaffold:
             raise e
 
     @classmethod
+    def _resolve_ledger_path(cls, ledger_path: Union[str, Path]) -> Path:
+        """
+        Resolves a ledger path against CWD first, then falls back to the repository root
+        for relative paths (e.g. 'ledger/main.beancount' when invoked from backend/).
+        """
+        raw = Path(ledger_path).expanduser()
+        resolved = raw.resolve()
+        if resolved.exists() or raw.is_absolute():
+            return resolved
+        repo_root_candidate = (Path(__file__).resolve().parents[3] / raw).resolve()
+        if repo_root_candidate.exists():
+            return repo_root_candidate
+        return resolved
+
+    @classmethod
     def parse_ledger_entries_and_balances(cls, ledger_path: Union[str, Path]) -> Dict[str, Any]:
         """
         Parses a .beancount ledger file and returns all journal entries with their metadata
@@ -315,11 +330,14 @@ class BeancountBridgeScaffold:
           audit_hash, postings (list of {account, amount, currency}), status="Posted", sourceTransactionId
         - balances: Dict[str, Dict[str, float]], mapping account name -> {currency: balance}
         """
-        target_path = Path(ledger_path).expanduser().resolve()
+        target_path = cls._resolve_ledger_path(ledger_path)
         if not target_path.exists():
             return {
                 "entries": [],
                 "balances": {},
+                "open_accounts": {},
+                "prices": {},
+                "price_history": {},
             }
 
         cache_key = str(target_path)
@@ -342,6 +360,9 @@ class BeancountBridgeScaffold:
             return {
                 "entries": [],
                 "balances": {},
+                "open_accounts": {},
+                "prices": {},
+                "price_history": {},
             }
 
         lines = content.splitlines()
@@ -349,15 +370,27 @@ class BeancountBridgeScaffold:
         entry_header_pattern = re.compile(
             r"^(\d{4}-\d{2}-\d{2})\s+([\*\!])(?:\s+\"([^\"]*)\")?(?:\s+\"([^\"]*)\")?"
         )
+        open_pattern = re.compile(
+            r"^(\d{4}-\d{2}-\d{2})\s+open\s+([A-Z][A-Za-z0-9:-]+)(?:\s+([A-Za-z0-9,._'\-\s]+))?(?:\s*;.*)?$"
+        )
+        price_pattern = re.compile(
+            r"^(\d{4}-\d{2}-\d{2})\s+price\s+([A-Z0-9][A-Z0-9._'-]{0,23})\s+([\d,.]+)\s+([A-Z]{3})(?:\s*;.*)?$"
+        )
         metadata_pattern = re.compile(
             r"^\s+([a-zA-Z_][a-zA-Z0-9_]*):\s+(?:\"([^\"]*)\"|(-?[\d,.]+))"
         )
         posting_pattern = re.compile(
-            r"^\s+([A-Z][A-Za-z0-9:-]+)\s+(-?[\d,.]+)\s+([A-Z]{3})"
+            r"^\s+([A-Z][A-Za-z0-9:-]+)\s+(-?[\d,.]+)\s+([A-Z0-9][A-Z0-9._'-]{0,23})"
+            r"(?:\s+\{\s*([\d,.]+)\s+([A-Z]{3})(?:[^}]*)\})?"
+            r"(?:\s+(@@?)\s+([\d,.]+)\s+([A-Z]{3}))?"
+            r"(?:\s*;.*)?$"
         )
 
         raw_entries: List[Dict[str, Any]] = []
         balances: Dict[str, Dict[str, Decimal]] = {}
+        open_accounts: Dict[str, Dict[str, Any]] = {}
+        latest_prices: Dict[str, Dict[str, Any]] = {}
+        price_history: Dict[str, List[Dict[str, Any]]] = {}
 
         current_entry_header: Optional[Dict[str, str]] = None
         current_postings: List[Dict[str, Any]] = []
@@ -388,13 +421,49 @@ class BeancountBridgeScaffold:
 
                 for p in current_postings:
                     acct = p["account"]
-                    amt = Decimal(str(p["amount"])).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+                    amt = Decimal(str(p["amount"]))
                     curr = p["currency"]
                     if acct not in balances:
                         balances[acct] = {}
-                    balances[acct][curr] = balances[acct].get(curr, Decimal("0.00")) + amt
+                    balances[acct][curr] = balances[acct].get(curr, Decimal("0")) + amt
 
         for line in lines:
+            m_open = open_pattern.match(line)
+            if m_open:
+                finalize_entry()
+                current_entry_header = None
+                current_postings = []
+                current_metadata = {}
+                acct = m_open.group(2).strip()
+                raw_ccys = (m_open.group(3) or "").strip()
+                ccy_list = [c.strip().upper() for c in raw_ccys.split(",") if c.strip()] if raw_ccys else []
+                open_accounts[acct] = {
+                    "date": m_open.group(1),
+                    "currencies": ccy_list,
+                }
+                continue
+
+            m_price = price_pattern.match(line)
+            if m_price:
+                finalize_entry()
+                current_entry_header = None
+                current_postings = []
+                current_metadata = {}
+                p_date = m_price.group(1)
+                commodity = m_price.group(2).strip().upper()
+                if any(ch.isalpha() for ch in commodity):
+                    try:
+                        p_val = float(m_price.group(3).replace(",", ""))
+                    except ValueError:
+                        p_val = 0.0
+                    p_ccy = m_price.group(4).strip().upper()
+                    price_rec = {"date": p_date, "price": p_val, "currency": p_ccy}
+                    price_history.setdefault(commodity, []).append(price_rec)
+                    prev = latest_prices.get(commodity)
+                    if prev is None or p_date >= prev["date"]:
+                        latest_prices[commodity] = price_rec
+                continue
+
             m_header = entry_header_pattern.match(line)
             if m_header:
                 finalize_entry()
@@ -433,17 +502,36 @@ class BeancountBridgeScaffold:
                 if m_post:
                     acct = m_post.group(1)
                     amt_str = m_post.group(2).replace(",", "")
-                    curr = m_post.group(3)
-                    try:
-                        amt = float(amt_str)
-                    except ValueError:
-                        amt = 0.0
-                    current_postings.append({
-                        "account": acct,
-                        "amount": amt,
-                        "currency": curr,
-                    })
-                    continue
+                    curr = m_post.group(3).upper()
+                    if any(ch.isalpha() for ch in curr):
+                        try:
+                            amt = float(amt_str)
+                        except ValueError:
+                            amt = 0.0
+                        posting_obj: Dict[str, Any] = {
+                            "account": acct,
+                            "amount": amt,
+                            "currency": curr,
+                        }
+                        if m_post.group(4) and m_post.group(5):
+                            try:
+                                posting_obj["cost"] = {
+                                    "amount": float(m_post.group(4).replace(",", "")),
+                                    "currency": m_post.group(5).upper(),
+                                }
+                            except ValueError:
+                                pass
+                        if m_post.group(6) and m_post.group(7) and m_post.group(8):
+                            try:
+                                posting_obj["price"] = {
+                                    "amount": float(m_post.group(7).replace(",", "")),
+                                    "currency": m_post.group(8).upper(),
+                                    "total": m_post.group(6) == "@@",
+                                }
+                            except ValueError:
+                                pass
+                        current_postings.append(posting_obj)
+                        continue
 
                 if line and not line.startswith(" ") and not line.startswith("\t"):
                     finalize_entry()
@@ -453,13 +541,19 @@ class BeancountBridgeScaffold:
 
         finalize_entry()
 
+        for sym in price_history:
+            price_history[sym].sort(key=lambda item: item["date"])
+
         balances_float: Dict[str, Dict[str, float]] = {}
         for account, currencies in balances.items():
-            balances_float[account] = {curr: float(bal) for curr, bal in currencies.items()}
+            balances_float[account] = {curr: round(float(bal), 6) for curr, bal in currencies.items()}
 
         parsed_result = {
             "entries": raw_entries,
             "balances": balances_float,
+            "open_accounts": open_accounts,
+            "prices": latest_prices,
+            "price_history": price_history,
         }
         if mtime_ns != -1:
             with cls._parse_cache_lock:
@@ -525,7 +619,7 @@ class BeancountBridgeScaffold:
         Falls back to internal validation if bean-check CLI is not available.
         Returns dict with keys: valid, errors, warnings, exit_code, output.
         """
-        target_path = Path(ledger_path).expanduser().resolve()
+        target_path = cls._resolve_ledger_path(ledger_path)
         if not target_path.exists():
             return {
                 "valid": False,
@@ -595,7 +689,12 @@ class BeancountBridgeScaffold:
                 "output": content,
             }
 
-        posting_pattern = re.compile(r"^[\t ]+([A-Z][A-Za-z0-9:-]+)\s+(-?[\d,.]+)\s+([A-Z]{2,24})(?:\s*;.*)?$")
+        posting_pattern = re.compile(
+            r"^[\t ]+([A-Z][A-Za-z0-9:-]+)\s+(-?[\d,.]+)\s+([A-Z0-9][A-Z0-9._'-]{0,23})"
+            r"(?:\s+\{\s*([\d,.]+)\s+([A-Z]{3})(?:[^}]*)\})?"
+            r"(?:\s+(@@?)\s+([\d,.]+)\s+([A-Z]{3}))?"
+            r"(?:\s*;.*)?$"
+        )
         postings = []
         for lineno, line in enumerate(content.splitlines(), start=1):
             stripped = line.strip()
@@ -606,11 +705,27 @@ class BeancountBridgeScaffold:
                 account = m.group(1).strip()
                 amount_str = m.group(2).replace(",", "")
                 currency = m.group(3).strip().upper()
+                if not any(ch.isalpha() for ch in currency):
+                    continue
                 if not cls.validate_account_name(account):
                     errors.append(f"Line {lineno}: Invalid Beancount account name '{account}'")
                 try:
-                    amount = quantize_amount(amount_str)
-                    postings.append({"account": account, "amount": amount, "currency": currency})
+                    raw_qty = Decimal(amount_str)
+                    if m.group(4) and m.group(5):
+                        weight_amount = quantize_amount(raw_qty * Decimal(m.group(4).replace(",", "")))
+                        weight_currency = m.group(5).strip().upper()
+                    elif m.group(6) and m.group(7) and m.group(8):
+                        price_dec = Decimal(m.group(7).replace(",", ""))
+                        weight_amount = (
+                            quantize_amount(price_dec if raw_qty >= 0 else -price_dec)
+                            if m.group(6) == "@@"
+                            else quantize_amount(raw_qty * price_dec)
+                        )
+                        weight_currency = m.group(8).strip().upper()
+                    else:
+                        weight_amount = quantize_amount(raw_qty)
+                        weight_currency = currency
+                    postings.append({"account": account, "amount": weight_amount, "currency": weight_currency})
                 except Exception:
                     warnings.append(f"Line {lineno}: Could not parse amount '{amount_str}'")
 

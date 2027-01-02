@@ -35,6 +35,9 @@ testpaths = ["tests"]
 python_files = ["test_*.py"]
 python_classes = ["Test*"]
 python_functions = ["test_*"]
+markers = [
+    "postgres: integration tests requiring a live PostgreSQL instance via OFINANCE_TEST_DATABASE_URL",
+]
 
 [tool.mypy]
 python_version = "3.10"

@@ -51,6 +51,7 @@ htmlcov/
 *.db
 
 # Temporary AI Studio & Media Snapshots
+.aistudio/
 .tempmediaStorage/
 public/assets/aistudio/
 *.beancount.lock

@@ -13,6 +13,7 @@ from __future__ import annotations
 import base64
 import hmac
 import ipaddress
+import socket
 import os
 import re
 from typing import Iterable, List, Optional, Tuple
@@ -78,15 +79,21 @@ def validate_outbound_llm_url(url: str, allow_private: bool = False) -> str:
     if hostname in BLOCKED_METADATA_HOSTS or hostname.endswith(".internal"):
         raise SecurityPolicyError(f"SSRF Protection: access to metadata/internal host '{hostname}' is blocked.")
 
-    try:
-        ip = ipaddress.ip_address(hostname)
-        if ip.is_link_local or ip.is_multicast or ip.is_unspecified:
-            raise SecurityPolicyError(f"SSRF Protection: link-local/special IP '{hostname}' is blocked.")
-        if not allow_private and (ip.is_private or ip.is_loopback or ip.is_reserved):
+    def _check_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address, label: str) -> None:
+        # Unwrap IPv4-mapped IPv6 addresses (e.g. ::ffff:169.254.169.254)
+        if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
+            ip_obj = ip_obj.ipv4_mapped
+        if ip_obj.is_link_local or ip_obj.is_multicast or ip_obj.is_unspecified:
+            raise SecurityPolicyError(f"SSRF Protection: link-local/special IP '{label}' is blocked.")
+        if not allow_private and (ip_obj.is_private or ip_obj.is_loopback or ip_obj.is_reserved):
             raise SecurityPolicyError(
-                f"SSRF Protection: private/loopback IP '{hostname}' is blocked "
+                f"SSRF Protection: private/loopback IP '{label}' is blocked "
                 "(set ALLOW_PRIVATE_LLM_ENDPOINTS=true to allow local/Tailscale gateways)."
             )
+
+    try:
+        ip = ipaddress.ip_address(hostname)
+        _check_ip(ip, hostname)
     except ValueError:
         # Hostname is a DNS name rather than literal IP
         if not allow_private and hostname in ("localhost", "localhost.localdomain"):
@@ -94,6 +101,15 @@ def validate_outbound_llm_url(url: str, allow_private: bool = False) -> str:
                 "SSRF Protection: localhost LLM endpoint is blocked "
                 "(set ALLOW_PRIVATE_LLM_ENDPOINTS=true to allow local Ollama/Switchyard)."
             )
+        try:
+            addr_info = socket.getaddrinfo(hostname, None)
+            for entry in addr_info:
+                ip_str = entry[4][0].split("%", 1)[0]
+                resolved_ip = ipaddress.ip_address(ip_str)
+                _check_ip(resolved_ip, f"{hostname} -> {ip_str}")
+        except socket.gaierror:
+            # DNS unreachable (e.g., offline environment); literal & hostname rules already enforced.
+            pass
 
     return cleaned.rstrip("/")
 

@@ -15,7 +15,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
@@ -23,7 +23,7 @@ jobs:
           bun-version: latest
 
       - name: Setup Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: '22'
 
@@ -63,10 +63,10 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Python 3.12
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.12"
           cache: "pip"
@@ -89,5 +89,8 @@ jobs:
         run: |
           alembic upgrade head
 
-      - name: Run backend pytest suite (unit & integration)
-        run: pytest -v
+      - name: Run live PostgreSQL integration tests (post-Alembic)
+        run: pytest -v --strict-markers -m postgres
+
+      - name: Run backend pytest suite (unit & concurrency integration)
+        run: pytest -v --strict-markers -m "not postgres"

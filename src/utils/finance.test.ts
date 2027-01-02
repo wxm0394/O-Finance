@@ -10,6 +10,7 @@ import {
   optimizePortfolioAllocationLocal,
   solveXIRR,
   formatCurrency,
+  formatPercent,
   SIMULATED_FX_RATES_TO_USD,
 } from './finance';
 import { FinancialAccount, PortfolioHolding, TransactionRecord, JournalEntry } from '../types';
@@ -627,4 +628,24 @@ test('P2 HRP and Black-Litterman local optimizer respects weight caps and genera
   });
   assert.equal(bl.method, 'black_litterman');
   assert.ok(bl.expectedSharpeRatio !== 0);
+});
+
+test('formatCurrency and formatPercent never emit negative zero (-$0.00, -¥0.00, -0.00%)', () => {
+  assert.equal(formatCurrency(-0, 'USD'), '$0.00');
+  assert.equal(formatCurrency(-0, 'CNY'), '¥0.00');
+  assert.equal(formatCurrency(-0.0001, 'USD'), '$0.00');
+  assert.equal(formatCurrency(-0.004, 'CNY'), '¥0.00');
+  assert.equal(formatCurrency(-0.004, 'EUR', { showSign: true }), '€0.00');
+  assert.equal(formatCurrency(0.004, 'USD', { showSign: true }), '$0.00');
+  assert.equal(formatCurrency(-0.01, 'USD'), '-$0.01');
+  assert.equal(formatCurrency(0.01, 'USD', { showSign: true }), '+$0.01');
+  assert.equal(formatCurrency(Number.NaN, 'USD'), '$0.00');
+
+  assert.equal(formatPercent(-0), '0.00%');
+  assert.equal(formatPercent(-0.001), '0.00%');
+  assert.equal(formatPercent(-0.004, false), '0.00%');
+  assert.equal(formatPercent(0.004, true), '0.00%');
+  assert.equal(formatPercent(-0.01), '-0.01%');
+  assert.equal(formatPercent(0.01), '+0.01%');
+  assert.equal(formatPercent(Number.NaN), '0.00%');
 });

@@ -10,7 +10,7 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "test": "tsx --test src/utils/finance.test.ts src/services/demoAdapter.test.ts src/utils/i18nAndTrialBalance.test.ts",
+    "test": "tsx --test src/utils/finance.test.ts src/services/demoAdapter.test.ts src/utils/i18nAndTrialBalance.test.ts src/utils/timeFilter.test.ts",
     "desktop:dev": "VITE_DEMO_MODE=false electron .",
     "desktop:start": "VITE_DEMO_MODE=false electron ."
   },

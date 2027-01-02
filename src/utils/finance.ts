@@ -62,8 +62,9 @@ export function formatCurrency(
     CNY: '¥',
   };
   const symbol = symbols[currency] || '$';
-  const absVal = Math.abs(amount);
-  const sign = amount < 0 ? '-' : options?.showSign && amount > 0 ? '+' : '';
+  const safeAmount = Number.isFinite(amount) ? amount : 0;
+  const absVal = Math.abs(safeAmount);
+  const sign = safeAmount < 0 ? '-' : options?.showSign && safeAmount > 0 ? '+' : '';
 
   if (options?.compact && absVal >= 1_000_000) {
     return `${sign}${symbol}${(absVal / 1_000_000).toFixed(2)}M`;
@@ -72,15 +73,24 @@ export function formatCurrency(
     return `${sign}${symbol}${(absVal / 1_000).toFixed(1)}K`;
   }
 
-  return `${sign}${symbol}${absVal.toLocaleString('en-US', {
+  const formattedAbs = absVal.toLocaleString('en-US', {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
-  })}`;
+  });
+  // Suppress negative zero (e.g., -0, -0.001, -0.004) so UI never displays -$0.00 or -¥0.00
+  const effectiveSign = formattedAbs === '0.00' ? '' : sign;
+
+  return `${effectiveSign}${symbol}${formattedAbs}`;
 }
 
 export function formatPercent(pct: number, showSign = true): string {
-  const sign = pct > 0 && showSign ? '+' : '';
-  return `${sign}${pct.toFixed(2)}%`;
+  const safePct = Number.isFinite(pct) ? pct : 0;
+  const formattedAbs = Math.abs(safePct).toFixed(2);
+  if (formattedAbs === '0.00') {
+    return '0.00%';
+  }
+  const sign = safePct < 0 ? '-' : showSign && safePct > 0 ? '+' : '';
+  return `${sign}${formattedAbs}%`;
 }
 
 /**

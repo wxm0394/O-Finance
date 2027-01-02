@@ -47,15 +47,15 @@ export const TransactionsPage: React.FC = () => {
               {t.transactions.totalOutflows} ({baseCurrency}):
             </span>
             <span className="text-rose-600 dark:text-rose-400 font-semibold tabular-nums">
-              -{formatCurrency(filter.cashFlowSummary.totalOutflow, baseCurrency)}
+              {formatCurrency(-filter.cashFlowSummary.totalOutflow, baseCurrency)}
             </span>
           </div>
           {(filter.cashFlowSummary.pendingOutflow > 0 ||
             filter.cashFlowSummary.pendingInflow > 0) && (
             <div className="px-2.5 py-1.5 rounded bg-amber-500/10 border border-amber-500/30 text-amber-700 dark:text-amber-300 tabular-nums">
               <span>
-                {t.common.pending}: -
-                {formatCurrency(filter.cashFlowSummary.pendingOutflow, baseCurrency)}
+                {t.common.pending}:{' '}
+                {formatCurrency(-filter.cashFlowSummary.pendingOutflow, baseCurrency)}
               </span>
             </div>
           )}
@@ -72,6 +72,8 @@ export const TransactionsPage: React.FC = () => {
       <TransactionsFilterBar
         searchQuery={filter.searchQuery}
         onSearchChange={filter.setSearchQuery}
+        timeFilter={filter.timeFilter}
+        onTimeFilterChange={filter.setTimeFilter}
         accountFilter={filter.accountFilter}
         onAccountChange={filter.setAccountFilter}
         currencyFilter={filter.currencyFilter}

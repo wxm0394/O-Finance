@@ -207,3 +207,13 @@ def test_electron_main_cjs_security_invariants():
     safe_fn_idx = main_cjs.index("function isSafeExternalUrl")
     # certificate-error listener must be outside createWindow (after createWindow closes / after isSafeExternalUrl)
     assert cert_err_idx > safe_fn_idx > create_win_idx
+
+
+def test_get_session_factory_ignores_stale_cached_factory_when_db_unconfigured(monkeypatch):
+    import app.core.database as db_module
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "database_url", None)
+    monkeypatch.setattr(settings, "use_sqlite_fallback", False)
+    monkeypatch.setattr(db_module, "_async_session_factory", MagicMock())
+    assert db_module.get_session_factory() is None

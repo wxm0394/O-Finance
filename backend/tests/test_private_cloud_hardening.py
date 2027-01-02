@@ -144,3 +144,39 @@ async def test_production_without_private_cloud_gate_remains_fail_closed(
         headers={"Authorization": "Bearer explicit-prod-api-token"},
     )
     assert ok.status_code == 200
+
+
+def test_validate_outbound_llm_url_dns_resolution_blocks_ssrf_rebinding(monkeypatch):
+    import socket
+    from app.core.security_middleware import SecurityPolicyError
+
+    def _fake_addrinfo(ip: str, family=socket.AF_INET):
+        return [(family, socket.SOCK_STREAM, 6, "", (ip, 0))]
+
+    # Public IP passes
+    monkeypatch.setattr(socket, "getaddrinfo", lambda host, port: _fake_addrinfo("93.184.216.34"))
+    assert validate_outbound_llm_url("https://llm.example.com/v1") == "https://llm.example.com/v1"
+
+    # Private / loopback DNS resolution blocked when allow_private=False, allowed when True
+    monkeypatch.setattr(socket, "getaddrinfo", lambda host, port: _fake_addrinfo("10.0.0.5"))
+    with pytest.raises(SecurityPolicyError):
+        validate_outbound_llm_url("https://rebind.example.com/v1", allow_private=False)
+    assert validate_outbound_llm_url("https://rebind.example.com/v1", allow_private=True) == "https://rebind.example.com/v1"
+
+    monkeypatch.setattr(socket, "getaddrinfo", lambda host, port: _fake_addrinfo("127.0.0.1"))
+    with pytest.raises(SecurityPolicyError):
+        validate_outbound_llm_url("https://loopback.example.com/v1", allow_private=False)
+
+    # Link-local / cloud metadata IP blocked even when allow_private=True
+    monkeypatch.setattr(socket, "getaddrinfo", lambda host, port: _fake_addrinfo("169.254.169.254"))
+    with pytest.raises(SecurityPolicyError):
+        validate_outbound_llm_url("https://meta.example.com/v1", allow_private=True)
+
+    # IPv4-mapped IPv6 metadata IP blocked even when allow_private=True
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda host, port: _fake_addrinfo("::ffff:169.254.169.254", family=socket.AF_INET6),
+    )
+    with pytest.raises(SecurityPolicyError):
+        validate_outbound_llm_url("https://meta6.example.com/v1", allow_private=True)
